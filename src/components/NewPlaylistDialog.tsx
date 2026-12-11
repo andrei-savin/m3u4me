@@ -4,6 +4,7 @@ import { notifyError } from '../store';
 import Dialog from './Dialog';
 import SegmentedButtons from './SegmentedButtons';
 import Icon from './Icon';
+import LoadingIndicator from './LoadingIndicator';
 
 interface NewPlaylistDialogProps {
   open: boolean;
@@ -208,7 +209,7 @@ export default function NewPlaylistDialog({ open, onClose, onCreated }: NewPlayl
               disabled={!isFormValid() || isSubmitting}
               className="md-btn btn btn-filled"
             >
-              {isSubmitting && <Icon name="progress_activity" className="text-[20px] animate-spin" />}
+              {isSubmitting && <LoadingIndicator size={20} className="text-current" />}
               Create
             </button>
           </div>

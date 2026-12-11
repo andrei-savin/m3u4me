@@ -73,8 +73,9 @@ export default function Toast({ withTabBar = false }: { withTabBar?: boolean }) 
 
   return (
     // On phones, screens with the bottom tab bar (`withTabBar`) lift the snackbar above it
-    // (the bar is 4rem plus the home-bar inset). Computers keep bottom-6 either way.
-    <div className={`fixed ${withTabBar ? 'bottom-[calc(4.5rem+env(safe-area-inset-bottom))] md:bottom-6' : 'bottom-[calc(1.5rem+env(safe-area-inset-bottom))] md:bottom-6'} inset-x-0 z-50 flex flex-col items-center gap-2 px-4 pointer-events-none`}>
+    // (the bar is 4rem plus the home-bar inset). Computers keep bottom-6 either way. While a
+    // floating selection toolbar is up, index.css lifts it higher still (`.md-toast-stack`).
+    <div className={`md-toast-stack fixed ${withTabBar ? 'bottom-[calc(4.5rem+env(safe-area-inset-bottom))] md:bottom-6' : 'bottom-[calc(1.5rem+env(safe-area-inset-bottom))] md:bottom-6'} inset-x-0 z-50 flex flex-col items-center gap-2 px-4 pointer-events-none`}>
       {toast && (() => {
         const { icon, className } = TOAST_ICON[toast.type];
         return (

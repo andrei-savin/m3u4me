@@ -12,6 +12,8 @@ import AddEpgSourceDialog from './AddEpgSourceDialog';
 import BackupDropZone, { describeRestoredBackup, restoreErrorMessage } from './BackupDropZone';
 import { copyToClipboard } from '../utils/copyToClipboard';
 import Icon from './Icon';
+import LoadingIndicator from './LoadingIndicator';
+import SegmentedButtons from './SegmentedButtons';
 
 // The first-run setup. App.tsx shows it instead of the app until settings.onboardingDone is
 // true, which the server sets when the first playlist is made or a backup with playlists is
@@ -158,25 +160,16 @@ function WelcomeStep({ onStartFresh, onRestore }: { onStartFresh: () => void; on
               </button>
             ))}
           </div>
-          <div className="inline-flex rounded-full p-1 bg-surface-container-highest">
-            {([
-              { mode: 'auto', label: 'Auto', icon: <Icon name="brightness_auto" className="text-[18px]" /> },
-              { mode: 'light', label: 'Light', icon: <Icon name="light_mode" className="text-[18px]" /> },
-              { mode: 'dark', label: 'Dark', icon: <Icon name="dark_mode" className="text-[18px]" /> },
-            ] as const).map(option => (
-              <button
-                key={option.label}
-                onClick={() => setThemeMode(option.mode)}
-                className={`md-btn inline-flex items-center gap-1.5 h-9 px-4 rounded-full text-label-lg transition-colors ${
-                  themeMode === option.mode ? 'bg-secondary-container text-on-secondary-container' : 'text-on-surface-variant'
-                }`}
-                aria-pressed={themeMode === option.mode}
-              >
-                {option.icon}
-                {option.label}
-              </button>
-            ))}
-          </div>
+          <SegmentedButtons
+            className="w-80 max-w-full"
+            value={themeMode}
+            onChange={setThemeMode}
+            options={[
+              { value: 'auto', label: <><Icon name="brightness_auto" className="text-[18px]" />Auto</> },
+              { value: 'light', label: <><Icon name="light_mode" className="text-[18px]" />Light</> },
+              { value: 'dark', label: <><Icon name="dark_mode" className="text-[18px]" />Dark</> },
+            ]}
+          />
         </div>
       </div>
 
@@ -364,7 +357,7 @@ function SourcesStep({ onBack, onNext, onAddChannels, onAddGuide }: {
                     disabled={addingGuideFor !== null}
                     className="md-btn btn btn-filled h-9 px-4"
                   >
-                    {addingGuideFor === s.id ? <Icon name="progress_activity" className="text-[20px] animate-spin" /> : <Icon name="add" className="text-[20px]" />}
+                    {addingGuideFor === s.id ? <LoadingIndicator size={20} className="text-current" /> : <Icon name="add" className="text-[20px]" />}
                     {addingGuideFor === s.id ? 'Adding…' : 'Add'}
                   </button>
                 </div>
@@ -439,7 +432,7 @@ function RestoreStep({ onBack, onRestored }: { onBack: () => void; onRestored: (
 
       <StepFooter onBack={restoring ? undefined : onBack}>
         <PrimaryButton onClick={restore} disabled={!file || restoring}>
-          {restoring && <Icon name="progress_activity" className="text-[20px] animate-spin" />}
+          {restoring && <LoadingIndicator size={20} className="text-current" />}
           {restoring ? 'Restoring…' : 'Restore'}
         </PrimaryButton>
       </StepFooter>
@@ -510,7 +503,7 @@ function PasswordStep({ onBack, onNext }: { onBack: () => void; onNext: () => vo
       </StepHeading>
 
       {status === 'checking' ? (
-        <div className="flex justify-center py-6"><Icon name="progress_activity" className="text-[24px] animate-spin text-on-surface-variant" /></div>
+        <div className="flex justify-center py-6"><LoadingIndicator size={32} /></div>
       ) : recoveryKey ? (
         <div className="rounded-xl bg-primary-container text-on-primary-container p-4 space-y-3">
           <div className="flex items-center gap-2">
@@ -567,7 +560,7 @@ function PasswordStep({ onBack, onNext }: { onBack: () => void; onNext: () => vo
           <>
             <GhostButton onClick={onNext} disabled={saving}>Skip</GhostButton>
             <PrimaryButton onClick={handleSetPassword} disabled={saving || !password || !confirmPassword}>
-              {saving && <Icon name="progress_activity" className="text-[20px] animate-spin" />}
+              {saving && <LoadingIndicator size={20} className="text-current" />}
               Set password
             </PrimaryButton>
           </>
@@ -618,7 +611,7 @@ function PlaylistStep({ onBack, onCreated }: { onBack: () => void; onCreated: (p
 
       <StepFooter onBack={creating ? undefined : onBack}>
         <PrimaryButton type="submit" disabled={!name.trim() || creating}>
-          {creating && <Icon name="progress_activity" className="text-[20px] animate-spin" />}
+          {creating && <LoadingIndicator size={20} className="text-current" />}
           Create playlist
         </PrimaryButton>
       </StepFooter>

@@ -179,7 +179,7 @@ export default function ChannelEditSheet({
           <TvgIdAutocomplete mode="field" value={valueOf('tvgId')} onChange={v => setField('tvgId', v)} />
           {showingSavedTvgId && tvgIdLabel && (
             <span
-              className="inline-flex items-center gap-1.5 mt-2 h-7 px-2.5 rounded-lg border border-outline-variant text-label-md text-on-surface max-w-full"
+              className="inline-flex items-center gap-1.5 mt-2 h-7 px-2.5 rounded-lg bg-surface-container-highest text-label-md text-on-surface max-w-full"
             >
               <span className="truncate">{tvgIdLabel.displayName}</span>
               <span className="shrink-0 font-normal text-on-surface-variant">· {tvgIdLabel.sourceName}</span>

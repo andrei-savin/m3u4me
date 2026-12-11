@@ -3,6 +3,7 @@ import { api, EpgSource, EpgChannel, Channel } from '../apiClient';
 import { notifyError } from '../store';
 import Dialog from './Dialog';
 import Icon from './Icon';
+import LoadingIndicator from './LoadingIndicator';
 
 interface BulkEpgAssignDialogProps {
   open: boolean;
@@ -323,7 +324,7 @@ export default function BulkEpgAssignDialog({
         {/* ── Step: matching ── */}
         {step === 'matching' && (
           <div className="flex flex-col items-center justify-center gap-4 py-16 px-6">
-            <Icon name="progress_activity" className="text-[32px] animate-spin text-primary" />
+            <LoadingIndicator size={48} />
             <p className="text-body-md text-on-surface-variant">{loadingMsg}</p>
             <button
               onClick={() => cancelRef.current = true}
@@ -423,7 +424,7 @@ export default function BulkEpgAssignDialog({
         {/* ── Step: applying ── */}
         {step === 'applying' && (
           <div className="flex flex-col items-center justify-center gap-4 py-16 px-6">
-            <Icon name="progress_activity" className="text-[32px] animate-spin text-primary" />
+            <LoadingIndicator size={48} />
             <p className="text-body-md text-on-surface-variant">
               {isReverting ? 'Reverting changes...' : `Applying ${appliedCount} / ${matches.filter(m => m.accepted).length}…`}
             </p>

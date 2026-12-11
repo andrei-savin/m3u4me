@@ -4,6 +4,7 @@ import { useStore, notifyError, notifyWarning } from '../store';
 import Dialog from './Dialog';
 import { USER_AGENT_PRESETS } from '../utils/userAgents';
 import Icon from './Icon';
+import LoadingIndicator from './LoadingIndicator';
 
 interface AddChannelPoolSourceDialogProps {
   open: boolean;
@@ -486,7 +487,7 @@ export default function AddChannelPoolSourceDialog({ open, onClose, editingSourc
               disabled={!isFormValid() || isSubmitting}
               className="md-btn btn btn-filled"
             >
-              {isSubmitting && <Icon name="progress_activity" className="text-[20px] animate-spin" />}
+              {isSubmitting && <LoadingIndicator size={20} className="text-current" />}
               {editingSource ? 'Save changes' : 'Add source'}
             </button>
           </div>

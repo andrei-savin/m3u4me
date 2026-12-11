@@ -105,7 +105,7 @@ export default function DesktopTopBar({
         })}
         {indicator && (
           <div
-            className="absolute bottom-0 h-[3px] rounded-t-full bg-primary transition-[left,width] duration-[250ms] ease-[var(--md-standard)]"
+            className="absolute bottom-0 h-[3px] rounded-t-full bg-primary md-motion transition-[left,width] duration-[500ms] ease-[var(--md-spring-spatial)]"
             style={{ left: indicator.left, width: indicator.width }}
           />
         )}

@@ -9,6 +9,7 @@ import Dialog from './Dialog';
 import ChannelLogo from './ChannelLogo';
 import SyncFieldToggles, { SYNC_FIELD_LABELS, anySyncFieldOn } from './SyncFieldToggles';
 import Icon from './Icon';
+import LoadingIndicator from './LoadingIndicator';
 
 const lettersAndDigits = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 // Words of 4+ characters, so short filler like "not", "the" or "hd" doesn't count as the two
@@ -132,7 +133,7 @@ export default function LinkChannelDialog({
           </div>
           <div className="flex-1 min-h-[12rem] overflow-y-auto px-3 pb-3">
             {loading ? (
-              <div className="flex justify-center py-10"><Icon name="progress_activity" className="text-[24px] animate-spin text-on-surface-variant" /></div>
+              <div className="flex justify-center py-10"><LoadingIndicator size={32} /></div>
             ) : candidates.length === 0 ? (
               <p className="text-body-md text-on-surface-variant text-center px-6 py-10">
                 {query

@@ -139,10 +139,14 @@
    One class sets size, line height and weight together, e.g.
    `text-title-md` (section titles) or `text-label-lg` (buttons). Text is
    always sentence case; the old 11px UPPERCASE labels are gone.
+   The `-emph` styles are M3 Expressive's "emphasized" type: the same size
+   one weight step heavier, for whatever is selected or most important
+   (the current row, tab or menu item, a filled button's label).
    Corners use Tailwind's own scale, which already has M3's steps:
-   rounded-sm 4 (menus, fields), rounded-lg 8 (chips), rounded-xl 12
-   (cards), rounded-2xl 16 (panes, FAB), rounded-[28px] (dialogs, sheets),
-   rounded-full (buttons, nav items, search). */
+   rounded-sm 4 (fields), rounded-lg 8, rounded-xl 12 (cards, chips,
+   menu rows), rounded-2xl 16 (panes, menus, FAB, selected rows),
+   rounded-[28px] (dialogs, sheets), rounded-full (nav items, search).
+   Buttons are round at rest and squarer while pressed (see .md-btn). */
 @theme {
   --text-headline-sm: 1.5rem;
   --text-headline-sm--line-height: 2rem;
@@ -171,6 +175,25 @@
   --text-label-sm: 0.6875rem;
   --text-label-sm--line-height: 1rem;
   --text-label-sm--font-weight: 500;
+
+  --text-title-lg-emph: 1.375rem;
+  --text-title-lg-emph--line-height: 1.75rem;
+  --text-title-lg-emph--font-weight: 600;
+  --text-title-md-emph: 1rem;
+  --text-title-md-emph--line-height: 1.5rem;
+  --text-title-md-emph--font-weight: 600;
+  --text-title-sm-emph: 0.875rem;
+  --text-title-sm-emph--line-height: 1.25rem;
+  --text-title-sm-emph--font-weight: 600;
+  --text-body-md-emph: 0.875rem;
+  --text-body-md-emph--line-height: 1.25rem;
+  --text-body-md-emph--font-weight: 600;
+  --text-label-lg-emph: 0.875rem;
+  --text-label-lg-emph--line-height: 1.25rem;
+  --text-label-lg-emph--font-weight: 600;
+  --text-label-md-emph: 0.75rem;
+  --text-label-md-emph--line-height: 1rem;
+  --text-label-md-emph--font-weight: 700;
 
   /* M3 elevation levels: `shadow-level-1` … `shadow-level-3`. Surfaces mostly
      separate by tone now; shadows are for things that float (FAB, menus,
@@ -207,11 +230,33 @@ body {
 }
 
 /* ── M3 motion tokens ─────────────────────────────────────────────────
-   Material 3's easing curves. The old names are kept so every existing
-   transition picks up the new feel: standard for small changes,
-   decelerate (M3 "emphasized decelerate") for things arriving, accelerate
-   for things leaving. ─────────────────────────────────────────────────── */
+   M3 Expressive moves things with springs: they overshoot a little and
+   settle, so the app feels alive rather than mechanical. Browsers have no
+   springs in CSS, so these are Material's own published conversions of its
+   "expressive" springs into a curve plus a duration (m3.material.io → Motion
+   → Specs → "Web: Convert springs to curves"). Two kinds:
+   - spatial: anything that moves or changes size or shape (position, scale,
+     corner radius). These overshoot.
+   - effects: colour and opacity. These never overshoot (a colour can't go
+     "past" its target).
+   Fast is for small things (buttons, chips, switches), the plain one for
+   things that cover part of the screen (dialogs, menus, sheets).
+
+   The older M3 easing curves stay for motion that must land exactly with no
+   bounce: the press ripple and the bottom sheet (it has to finish on
+   `transform: none`, see .md-sheet-in). */
 :root {
+  --md-spring-fast-spatial: cubic-bezier(0.42, 1.67, 0.21, 0.90);
+  --md-spring-fast-spatial-ms: 350ms;
+  --md-spring-spatial: cubic-bezier(0.38, 1.21, 0.22, 1.00);
+  --md-spring-spatial-ms: 500ms;
+  --md-spring-slow-spatial: cubic-bezier(0.39, 1.29, 0.35, 0.98);
+  --md-spring-slow-spatial-ms: 650ms;
+  --md-spring-fast-effects: cubic-bezier(0.31, 0.94, 0.34, 1.00);
+  --md-spring-fast-effects-ms: 150ms;
+  --md-spring-effects: cubic-bezier(0.34, 0.80, 0.34, 1.00);
+  --md-spring-effects-ms: 200ms;
+
   --md-standard: cubic-bezier(0.2, 0, 0, 1);
   --md-decelerate: cubic-bezier(0.05, 0.7, 0.1, 1);
   --md-accelerate: cubic-bezier(0.3, 0, 0.8, 0.15);
@@ -223,12 +268,18 @@ body {
 @layer components {
   /* ── State layer (put on every clickable surface) ────────────────────
      M3's hover and press feedback: an 8% wash of the element's own text colour on
-     hover, and the ripple from ripple.ts when pressed. */
+     hover, and the ripple from ripple.ts when pressed. Corners move on the fast
+     spatial spring (buttons squash a little squarer while pressed, chips and toggles
+     change shape when selected) and colours on the fast effects spring. */
   .md-btn {
     position: relative;
     overflow: hidden;
     cursor: pointer;
-    transition: box-shadow 200ms var(--md-standard), background-color 150ms var(--md-standard);
+    transition:
+      border-radius var(--md-spring-fast-spatial-ms) var(--md-spring-fast-spatial),
+      box-shadow 200ms var(--md-standard),
+      background-color var(--md-spring-fast-effects-ms) var(--md-spring-fast-effects),
+      color var(--md-spring-fast-effects-ms) var(--md-spring-fast-effects);
   }
   .md-btn::after {
     content: '';
@@ -279,43 +330,65 @@ body {
   .icon-filled { font-variation-settings: 'FILL' 1; }
 
   /* ── Buttons (combine with md-btn) ───────────────────────────────────
-     40px pills with Label Large text. One filled button per screen at
-     most (the main action); tonal for strong secondary actions, outlined
-     and text for the rest. Icons go first and get a narrower left edge. */
+     M3 Expressive "small" buttons: 40px tall, round, Label Large text, 16px
+     sides. One filled button per screen at most (the main action, with the
+     emphasized label weight); tonal for strong secondary actions, outlined
+     and text for the rest. Icons go first and get a narrower left edge.
+     The corner is 24px rather than "fully round" (9999px) so it can animate:
+     a browser can't tween from 9999px to 8px without a long dead start. 24px
+     still reads as fully round on anything up to 48px tall. */
   .btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 0.5rem;
     height: 2.5rem;
-    padding: 0 1.5rem;
-    border-radius: 9999px;
+    padding: 0 1rem;
+    border-radius: 1.5rem;
     font-size: 0.875rem;
     line-height: 1.25rem;
     font-weight: 500;
     white-space: nowrap;
     flex-shrink: 0;
   }
-  .btn:has(> .icon:first-child) { padding-left: 1rem; }
+  .btn:has(> .icon:first-child) { padding-left: 0.75rem; }
   .btn:disabled { opacity: 0.38; }
-  .btn-filled { background-color: var(--md-primary); color: var(--md-on-primary); }
+  .btn-filled { background-color: var(--md-primary); color: var(--md-on-primary); font-weight: 600; }
   .btn-tonal { background-color: var(--md-secondary-container); color: var(--md-on-secondary-container); }
   .btn-outlined { border: 1px solid var(--md-outline); color: var(--md-on-surface-variant); }
   .btn-text { color: var(--md-primary); padding: 0 0.75rem; }
   .btn-text:has(> .icon:first-child) { padding-left: 0.75rem; }
+  /* Extra-small button: 32px, square-cornered. Material retired "assist" chips in
+     favour of these, so anything chip-shaped that *does* something uses `btn btn-xs`. */
+  .btn-xs { height: 2rem; padding: 0 0.75rem; border-radius: 0.75rem; gap: 0.25rem; }
+  .btn-xs:has(> .icon:first-child) { padding-left: 0.5rem; }
 
-  /* Round icon-only button. 40px; add w-/h- classes for 32px (dense rows) or 48px (phones). */
+  /* Toggle buttons (a button with aria-pressed): the "on" one changes shape from
+     round to square, and takes the stronger colour of its style. */
+  .btn[aria-pressed="true"] { border-radius: 0.75rem; }
+  .btn-tonal[aria-pressed="true"] { background-color: var(--md-secondary); color: var(--md-on-secondary); }
+  .btn-outlined[aria-pressed="true"] { background-color: var(--md-inverse-surface); color: var(--md-inverse-on-surface); border-color: transparent; }
+
+  /* Round icon-only button. 40px; add w-/h- classes for 32px (dense rows) or 48px (phones).
+     A toggle icon button (aria-pressed) turns square and takes the primary colour when on. */
   .icon-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     width: 2.5rem;
     height: 2.5rem;
-    border-radius: 9999px;
+    border-radius: 1.5rem;
     color: var(--md-on-surface-variant);
     flex-shrink: 0;
   }
   .icon-btn:disabled { opacity: 0.38; }
+  .icon-btn[aria-pressed="true"] { border-radius: 0.75rem; color: var(--md-primary); }
+
+  /* The press "squash": while held down, every button morphs to 8px corners (the
+     spec's pressed shape for small and extra-small buttons), and springs back on
+     release. The transition lives on .md-btn. */
+  .btn:active:not(:disabled),
+  .icon-btn:active:not(:disabled) { border-radius: 0.5rem; }
 
   /* Touch screens (no mouse): every button is at least 44px, the size a finger can hit
      reliably (Apple's and Material's guideline). min-width/min-height rather than width and
@@ -364,18 +437,22 @@ body {
   /* On a selected row the tag's usual background is the same tone as the selection, so it
      takes a wash of the selection's own text colour instead. */
   .tag-on-selected {
-    background-color: color-mix(in srgb, var(--md-on-secondary-container) 14%, transparent);
-    color: var(--md-on-secondary-container);
+    background-color: color-mix(in srgb, var(--md-on-primary-container) 14%, transparent);
+    color: var(--md-on-primary-container);
   }
 
-  /* Filter/assist chip: 32px, 8px corners, outlined; `chip-on` when selected. */
+  /* Filter chip (M3 Expressive chips): 32px, outlined, 12px corners. Selected
+     (`chip-on`) it fills with secondary-container and becomes fully round, with a
+     check icon in front (18px, `-ml-1`) and a narrower left edge to make room.
+     The shape change animates through .md-btn. Assist and suggestion chips don't
+     exist any more: use `btn btn-xs btn-outlined` for those. */
   .chip {
     display: inline-flex;
     align-items: center;
-    gap: 0.375rem;
+    gap: 0.25rem;
     height: 2rem;
-    padding: 0 0.75rem;
-    border-radius: 0.5rem;
+    padding: 0 1rem;
+    border-radius: 0.75rem;
     border: 1px solid var(--md-outline-variant);
     color: var(--md-on-surface-variant);
     font-size: 0.875rem;
@@ -383,7 +460,13 @@ body {
     font-weight: 500;
     white-space: nowrap;
   }
-  .chip-on { background-color: var(--md-secondary-container); color: var(--md-on-secondary-container); border-color: transparent; }
+  .chip-on {
+    background-color: var(--md-secondary-container);
+    color: var(--md-on-secondary-container);
+    border-color: transparent;
+    border-radius: 1rem;
+  }
+  .chip:has(> .icon:first-child) { padding-left: 0.5rem; }
 
   /* Small count badge (unread sync log entries and the like). */
   .badge {
@@ -429,11 +512,15 @@ body {
     color: var(--md-on-surface-variant);
   }
 
-  /* Menus (⋮, right-click, dropdowns). Rows are `menu-item md-btn`. */
+  /* Menus (⋮, right-click, dropdowns): M3 Expressive "vertical menus". A
+     16px-cornered surface with 4px of room inside; rows are `menu-item md-btn`,
+     rounded 12px so their hover tint and ripple sit inside that room. A row that
+     is switched on (e.g. "Hide stream links") adds `menu-item-on`: the
+     tertiary-container colour and the emphasized weight. */
   .menu {
     min-width: 12rem;
-    padding: 0.5rem 0;
-    border-radius: 0.25rem;
+    padding: 0.25rem;
+    border-radius: 1rem;
     background-color: var(--app-menu);
     box-shadow: var(--shadow-level-2);
     color: var(--md-on-surface);
@@ -444,14 +531,17 @@ body {
     gap: 0.75rem;
     width: 100%;
     height: 3rem;
-    padding: 0 1rem 0 0.75rem;
+    padding: 0 0.75rem;
+    border-radius: 0.75rem;
     text-align: left;
     font-size: 0.875rem;
     line-height: 1.25rem;
     color: var(--md-on-surface);
   }
   .menu-item > .icon:first-child { color: var(--md-on-surface-variant); }
-  .menu-divider { height: 1px; margin: 0.5rem 0; background-color: var(--md-outline-variant); }
+  .menu-item-on { background-color: var(--md-tertiary-container); color: var(--md-on-tertiary-container); font-weight: 600; }
+  .menu-item-on > .icon:first-child { color: var(--md-on-tertiary-container); }
+  .menu-divider { height: 1px; margin: 0.25rem 0.75rem; background-color: var(--md-outline-variant); }
 
   /* Drawer / sidebar row: a pill, filled with secondary-container when it's the current one. */
   .nav-item {
@@ -465,7 +555,88 @@ body {
     line-height: 1.25rem;
     font-weight: 500;
   }
-  .nav-item-on { background-color: var(--md-secondary-container); color: var(--md-on-secondary-container); }
+  .nav-item-on { background-color: var(--md-secondary-container); color: var(--md-on-secondary-container); font-weight: 600; }
+
+  /* Selected list row (M3 Expressive lists): a primary-container fill with 16px
+     corners, inset 4px from the row's edges so rows keep their height (the virtual
+     lists depend on a fixed row height). Put `row-selectable` on the row and
+     `row-selected` on it while selected; the fill is drawn behind the content. */
+  .row-selectable { position: relative; isolation: isolate; }
+  .row-selectable::before {
+    content: '';
+    position: absolute;
+    inset: 2px 4px;
+    z-index: -1;
+    border-radius: 0.25rem;
+    background-color: transparent;
+    pointer-events: none;
+    transition:
+      border-radius var(--md-spring-fast-spatial-ms) var(--md-spring-fast-spatial),
+      background-color var(--md-spring-fast-effects-ms) var(--md-spring-fast-effects);
+  }
+  .row-selected { color: var(--md-on-primary-container); }
+  .row-selected::before { background-color: var(--md-primary-container); border-radius: 1rem; }
+
+  /* Segmented list (M3 Expressive lists): each child becomes its own tile, 2px
+     apart, with small inner corners and 16px outer ones on the group's first and
+     last tile. Used for Settings' rows and Home's activity lists. Tiles are the pane
+     colour, so they stand out from the page as panes do (on AMOLED: black with the
+     pane hairline). */
+  .list-seg { display: flex; flex-direction: column; gap: 2px; }
+  .list-seg > * {
+    border-radius: 0.25rem;
+    background-color: var(--app-pane);
+    border: 1px solid var(--app-pane-border);
+  }
+  .list-seg > :first-child { border-top-left-radius: 1rem; border-top-right-radius: 1rem; }
+  .list-seg > :last-child { border-bottom-left-radius: 1rem; border-bottom-right-radius: 1rem; }
+
+  /* Floating toolbar (M3 Expressive toolbars, "vibrant" colours): the pill that appears on
+     phones while rows are selected, floating 12px above the tab bar (which stays visible)
+     with what to do with them. Centred with auto margins rather than a transform: a
+     transform would make the ⋮ menu's `position: fixed` tap-catcher inside it measure
+     from the pill instead of the screen. For the same reason its entrance uses
+     `backwards`, not `both`: kept after the end, the animation leaves an identity
+     transform behind (not `none`), which has the same effect. */
+  .toolbar-float {
+    position: fixed;
+    z-index: 40;
+    left: 0;
+    right: 0;
+    bottom: calc(4rem + env(safe-area-inset-bottom) + 0.75rem);
+    width: fit-content;
+    max-width: calc(100% - 2rem);
+    margin: 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 0.125rem;
+    height: 3.5rem;
+    padding: 0 0.25rem;
+    border-radius: 9999px;
+    background-color: var(--md-primary-container);
+    color: var(--md-on-primary-container);
+    box-shadow: var(--shadow-level-3);
+    animation:
+      md-toolbar-in var(--md-spring-spatial-ms) var(--md-spring-spatial) backwards,
+      md-fade-in var(--md-spring-effects-ms) var(--md-spring-effects) both;
+  }
+  .toolbar-float .icon-btn { color: inherit; }
+
+  /* Switch (Switch.tsx): the handle slides and grows on the fast spatial spring (a small
+     overshoot), colours change on the fast effects spring. */
+  .md-switch-track {
+    transition:
+      background-color var(--md-spring-fast-effects-ms) var(--md-spring-fast-effects),
+      border-color var(--md-spring-fast-effects-ms) var(--md-spring-fast-effects);
+  }
+  .md-switch-handle {
+    transition:
+      left var(--md-spring-fast-spatial-ms) var(--md-spring-fast-spatial),
+      width var(--md-spring-fast-spatial-ms) var(--md-spring-fast-spatial),
+      height var(--md-spring-fast-spatial-ms) var(--md-spring-fast-spatial),
+      background-color var(--md-spring-fast-effects-ms) var(--md-spring-fast-effects),
+      color var(--md-spring-fast-effects-ms) var(--md-spring-fast-effects);
+  }
 
   /* Checkbox box (see Checkbox.tsx) and switch track (Switch.tsx). */
   .checkbox {
@@ -507,45 +678,61 @@ body {
    unmount instantly on close, and adding a delayed-unmount just for an
    exit transition isn't worth the extra state here). Dialogs, menus and
    snackbars all pop into existence today; these classes make that arrival
-   read as an intentional motion instead of a flash. */
+   read as an intentional motion instead of a flash.
+   Each surface runs two animations at once, as M3 Expressive does: its size
+   and position on a spatial spring (a small overshoot) and its fade on an
+   effects spring (no overshoot). */
 .md-scrim {
-  animation: md-fade-in 150ms var(--md-decelerate) both;
+  animation: md-fade-in var(--md-spring-effects-ms) var(--md-spring-effects) both;
 }
 .md-dialog {
-  animation: md-dialog-in 200ms var(--md-decelerate) both;
+  animation:
+    md-dialog-in var(--md-spring-spatial-ms) var(--md-spring-spatial) backwards,
+    md-fade-in var(--md-spring-effects-ms) var(--md-spring-effects) both;
 }
 .md-dialog-top {
-  animation: md-dialog-top-in 180ms var(--md-decelerate) both;
+  animation:
+    md-dialog-top-in var(--md-spring-spatial-ms) var(--md-spring-spatial) backwards,
+    md-fade-in var(--md-spring-effects-ms) var(--md-spring-effects) both;
 }
 .md-list-in {
-  animation: md-slide-up 200ms var(--md-decelerate) both;
+  animation:
+    md-slide-up var(--md-spring-spatial-ms) var(--md-spring-spatial) backwards,
+    md-fade-in var(--md-spring-effects-ms) var(--md-spring-effects) both;
 }
 /* Small floating menus/popovers (autocomplete dropdowns, the health-check menu, the logo-URL
-   popover) — quicker and less dramatic than a full dialog since they open right next to what
-   was clicked. */
+   popover) — quicker than a full dialog since they open right next to what was clicked. */
 .md-menu {
   transform-origin: top;
-  animation: md-menu-in 130ms var(--md-decelerate) both;
+  animation:
+    md-menu-in var(--md-spring-fast-spatial-ms) var(--md-spring-fast-spatial) backwards,
+    md-fade-in var(--md-spring-fast-effects-ms) var(--md-spring-fast-effects) both;
 }
 @keyframes md-menu-in {
-  from { opacity: 0; transform: scaleY(0.96) translateY(-2px); }
-  to   { opacity: 1; transform: scaleY(1) translateY(0); }
+  from { transform: scaleY(0.9) translateY(-4px); }
+  to   { transform: scaleY(1) translateY(0); }
 }
 .md-snackbar-in {
-  animation: md-snackbar-in 220ms var(--md-decelerate) both;
+  animation:
+    md-snackbar-in var(--md-spring-spatial-ms) var(--md-spring-spatial) backwards,
+    md-fade-in var(--md-spring-effects-ms) var(--md-spring-effects) both;
 }
 /* Full-screen view swaps (Dashboard ↔ Settings ↔ the lock screen) replace one another
    outright rather than transitioning, so this just softens their arrival. */
 .md-page-in {
-  animation: md-fade-in 220ms var(--md-decelerate) both;
+  animation: md-fade-in var(--md-spring-effects-ms) var(--md-spring-effects) both;
 }
 
 /* Phone bottom sheets (BottomSheet.tsx) rise from the bottom edge. It ends on
    `transform: none` on purpose: a leftover transform would make anything
    `position: fixed` inside the sheet (autocomplete lists) position itself
-   against the sheet instead of the screen. */
+   against the sheet instead of the screen. That's also why it (and every entrance
+   below that moves something) uses `backwards` rather than `both`: kept after the
+   end, an animation leaves an identity transform behind instead of `none`, which
+   has the same effect. It keeps the plain decelerate curve:
+   a spring would push the sheet past its resting place and show a gap below it. */
 .md-sheet-in {
-  animation: md-sheet-in 240ms var(--md-decelerate) both;
+  animation: md-sheet-in 280ms var(--md-decelerate) backwards;
 }
 @keyframes md-sheet-in {
   from { transform: translateY(100%); }
@@ -557,97 +744,139 @@ body {
   to   { opacity: 1; }
 }
 @keyframes md-dialog-in {
-  from { opacity: 0; transform: scale(0.94) translateY(6px); }
-  to   { opacity: 1; transform: scale(1) translateY(0); }
+  from { transform: scale(0.85) translateY(10px); }
+  to   { transform: scale(1) translateY(0); }
 }
 @keyframes md-dialog-top-in {
-  from { opacity: 0; transform: scale(0.97) translateY(-8px); }
-  to   { opacity: 1; transform: scale(1) translateY(0); }
+  from { transform: scale(0.94) translateY(-10px); }
+  to   { transform: scale(1) translateY(0); }
 }
 @keyframes md-slide-up {
-  from { opacity: 0; transform: translateY(6px); }
-  to   { opacity: 1; transform: translateY(0); }
+  from { transform: translateY(8px); }
+  to   { transform: translateY(0); }
 }
 @keyframes md-snackbar-in {
-  from { opacity: 0; transform: translateY(12px) scale(0.98); }
-  to   { opacity: 1; transform: translateY(0) scale(1); }
+  from { transform: translateY(16px) scale(0.96); }
+  to   { transform: translateY(0) scale(1); }
+}
+
+@keyframes md-toolbar-in {
+  from { transform: translateY(24px) scale(0.9); }
+  to   { transform: none; }
+}
+/* While the floating toolbar is up, the snackbar (Toast.tsx) moves above it. */
+@media (max-width: 767px) {
+  body:has(.toolbar-float) .md-toast-stack { bottom: calc(4rem + env(safe-area-inset-bottom) + 5rem); }
 }
 
 /* ── Indeterminate progress bar ──────────────────────────────────────
-   A thin bar pinned to the bottom edge of an element, with a segment that
-   slides back and forth — styled after Windows Explorer's copy-progress
-   bar. Used to cover a channel row while a single-field save is in flight
-   (PlaylistEditor.tsx), so the wait for the refetch reads as "in progress"
-   instead of the row just sitting frozen on the old value. Set `color` via
-   inline style for the sliding segment (background: currentColor) and
-   `background-color` for the track tint, per the accent-color convention. */
+   M3 Expressive's linear progress indicator, pinned to the bottom edge of an
+   element: a 4px rounded track in secondary-container with two primary
+   segments chasing across it, each with a 4px gap cut out of the track on both
+   sides. Used to cover a channel row while a single-field save is in flight
+   (PlaylistEditor.tsx), so the wait reads as "in progress" instead of the row
+   just sitting frozen on the old value.
+   The gaps are the segments' own side shadows in the colour behind the bar
+   (`--md-progress-gap`, the pane colour unless a caller sets another), which
+   is how the track appears "cut" either side of each segment. */
 .md-progress {
+  --md-progress-gap: var(--app-pane);
   position: absolute;
-  inset: auto 0 0 0;
-  height: 3px;
-  overflow: hidden;
+  inset: auto 4px 0 4px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--md-secondary-container);
   pointer-events: none;
 }
+.md-progress::before,
 .md-progress::after {
   content: '';
   position: absolute;
   top: 0;
   bottom: 0;
-  left: -35%;
-  width: 35%;
-  background: currentColor;
-  border-radius: 999px;
-  animation: md-progress-slide 1.2s var(--md-standard) infinite;
+  border-radius: 2px;
+  background: var(--md-primary);
+  box-shadow: -4px 0 0 var(--md-progress-gap), 4px 0 0 var(--md-progress-gap);
+  animation: 1.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
-@keyframes md-progress-slide {
-  0%   { left: -35%; width: 35%; }
-  55%  { left: 45%;  width: 50%; }
-  100% { left: 100%; width: 35%; }
+.md-progress::before { animation-name: md-progress-1; }
+.md-progress::after { animation-name: md-progress-2; }
+@keyframes md-progress-1 {
+  0%   { left: 0%;   width: 0%; }
+  50%  { left: 25%;  width: 55%; }
+  100% { left: 100%; width: 0%; }
 }
+@keyframes md-progress-2 {
+  0%, 40% { left: 0%;   width: 0%; }
+  75%     { left: 40%;  width: 40%; }
+  100%    { left: 100%; width: 0%; }
+}
+
+/* ── Loading indicator (LoadingIndicator.tsx) ────────────────────────
+   The morphing shape spins as a whole; the shape-to-shape morph itself is an
+   SVG <animate> inside the component. */
+.md-loading-spin { animation: md-loading-spin 2.8s linear infinite; transform-origin: center; }
+@keyframes md-loading-spin { to { transform: rotate(360deg); } }
+
+/* ── Wavy progress (ProgressBar.tsx) ─────────────────────────────────
+   The wave slides sideways by one wavelength per loop, so the line looks like
+   it's flowing towards its end. */
+.md-wave-flow { animation: md-wave-flow 1s linear infinite; }
+@keyframes md-wave-flow { from { transform: translateX(-40px); } to { transform: translateX(0); } }
 
 /* ── First-run setup (Onboarding.tsx) ────────────────────────────────────
    Each step slides in from the side it's coming from (right going forward,
    left going back), and the finished screen's check mark pops in with a
-   small overshoot. */
+   springy overshoot. */
 .onboarding-step-in {
-  animation: onboarding-step-in 320ms var(--md-decelerate) both;
+  animation:
+    onboarding-step-in var(--md-spring-spatial-ms) var(--md-spring-spatial) backwards,
+    md-fade-in var(--md-spring-effects-ms) var(--md-spring-effects) both;
 }
 .onboarding-step-back {
-  animation: onboarding-step-back 320ms var(--md-decelerate) both;
+  animation:
+    onboarding-step-back var(--md-spring-spatial-ms) var(--md-spring-spatial) backwards,
+    md-fade-in var(--md-spring-effects-ms) var(--md-spring-effects) both;
 }
 @keyframes onboarding-step-in {
-  from { opacity: 0; transform: translateX(28px); }
-  to   { opacity: 1; transform: translateX(0); }
+  from { transform: translateX(28px); }
+  to   { transform: translateX(0); }
 }
 @keyframes onboarding-step-back {
-  from { opacity: 0; transform: translateX(-28px); }
-  to   { opacity: 1; transform: translateX(0); }
+  from { transform: translateX(-28px); }
+  to   { transform: translateX(0); }
 }
 .onboarding-pop {
-  animation: onboarding-pop 520ms cubic-bezier(0.34, 1.56, 0.64, 1) 120ms both;
+  animation:
+    onboarding-pop var(--md-spring-slow-spatial-ms) var(--md-spring-slow-spatial) 120ms backwards,
+    md-fade-in var(--md-spring-effects-ms) var(--md-spring-effects) 120ms both;
 }
 @keyframes onboarding-pop {
-  from { opacity: 0; transform: scale(0.4); }
-  to   { opacity: 1; transform: scale(1); }
+  from { transform: scale(0.4); }
+  to   { transform: scale(1); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .md-ripple, .md-scrim, .md-dialog, .md-dialog-top, .md-list-in, .md-snackbar-in, .md-page-in, .md-menu, .md-sheet-in {
+  .md-ripple, .md-scrim, .md-dialog, .md-dialog-top, .md-list-in, .md-snackbar-in, .md-page-in, .md-menu, .md-sheet-in, .toolbar-float {
     animation: none !important;
   }
   .onboarding-step-in, .onboarding-step-back, .onboarding-pop {
     animation: none !important;
   }
-  .md-btn, .md-btn::after {
+  /* Buttons still change shape and colour, but instantly, with no squash or bounce. */
+  .md-btn, .md-btn::after, .row-selectable::before {
     transition: none !important;
   }
   /* No growing: the ripple just appears at full size and fades. */
   .md-ripple { transform: none; }
-  .md-progress::after {
-    animation: none !important;
-    left: 0;
-    width: 100%;
-  }
+  /* A still, full-width bar instead of the chasing segments. */
+  .md-progress::before { animation: none !important; left: 0; width: 100%; }
+  .md-progress::after { display: none; }
+  /* The loading indicator stays one still shape (LoadingIndicator.tsx also
+     leaves out its morph), and the wavy line stops flowing. */
+  .md-loading-spin, .md-wave-flow { animation: none !important; }
+  /* The switch and the desktop tab underline. */
+  .md-motion, .md-switch-track, .md-switch-handle { transition: none !important; }
 }
 
 /* ── Channel list PDF (ChannelListPdf.tsx) ────────────────────────────

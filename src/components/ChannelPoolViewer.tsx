@@ -10,6 +10,7 @@ import SyncFieldToggles, { describeSyncFields, anySyncFieldOn } from './SyncFiel
 import { useIsPhone, canHover } from '../utils/useIsPhone';
 import { copyToClipboard } from '../utils/copyToClipboard';
 import Icon from './Icon';
+import LoadingIndicator from './LoadingIndicator';
 import SourceActions from './SourceActions';
 
 interface ChannelPoolViewerProps {
@@ -525,8 +526,9 @@ export default function ChannelPoolViewer({ sourceId, source, onRetry, isRetryin
           <button
             onClick={() => setHideUrls(!hideUrls)}
             className="md-btn icon-btn"
-            title={hideUrls ? 'Show stream links' : 'Hide stream links'}
-            aria-label={hideUrls ? 'Show stream links' : 'Hide stream links'}
+            title="Hide stream links"
+            aria-label="Hide stream links"
+            aria-pressed={hideUrls}
           >
             {hideUrls ? <Icon name="visibility" className="text-[24px]" /> : <Icon name="visibility_off" className="text-[24px]" />}
           </button>
@@ -567,15 +569,16 @@ export default function ChannelPoolViewer({ sourceId, source, onRetry, isRetryin
         <DownloadErrorNotice source={source} full={false} is24Hour={is24Hour} onRetry={onRetry} isRetrying={isRetrying} onEdit={onEdit} />
       )}
 
-      {/* List */}
+      {/* List. On phones, while the floating selection toolbar is up, extra room at the end
+          lets the last rows scroll clear of it. */}
       <div
-        className="flex-1 overflow-y-auto relative"
+        className={`flex-1 overflow-y-auto relative ${isPhone && selectedEntries.size > 0 ? 'pb-20' : ''}`}
         ref={listContainerRef}
         onScroll={e => setScrollTop(e.currentTarget.scrollTop)}
       >
         {loading ? (
           <div className="flex flex-col items-center justify-center h-full text-body-md text-on-surface-variant">
-            <Icon name="progress_activity" className="text-[32px] animate-spin mb-4 text-primary" /><p>Loading channels…</p>
+            <LoadingIndicator size={48} className="mb-4" /><p>Loading channels…</p>
           </div>
         ) : neverDownloaded && source && channels.length === 0 ? (
           <DownloadErrorNotice source={source} full is24Hour={is24Hour} onRetry={onRetry} isRetrying={isRetrying} onEdit={onEdit} />
@@ -615,7 +618,7 @@ export default function ChannelPoolViewer({ sourceId, source, onRetry, isRetryin
                 const rowBg = isHighlighted
                   ? 'bg-tertiary-container'
                   : isSelected
-                    ? 'bg-secondary-container'
+                    ? 'row-selected'
                     : 'hover:bg-on-surface/[0.06]';
 
                 return (
@@ -623,7 +626,7 @@ export default function ChannelPoolViewer({ sourceId, source, onRetry, isRetryin
                     key={channel.id}
                     // Phones: tapping anywhere on the row selects it (the checkbox alone is a small target).
                     onClick={isPhone ? () => toggleSelect(channel) : undefined}
-                    className={`absolute left-0 right-0 flex items-center border-b border-outline-variant/60 group transition-colors max-md:select-none max-md:cursor-pointer ${rowBg}`}
+                    className={`row-selectable absolute left-0 right-0 flex items-center border-b border-outline-variant/60 group transition-colors max-md:select-none max-md:cursor-pointer ${rowBg}`}
                     style={{ height: ROW, top }}
                   >
                     {/* Checkbox */}
@@ -673,7 +676,7 @@ export default function ChannelPoolViewer({ sourceId, source, onRetry, isRetryin
                     <div className="flex-none w-44 min-w-0 pr-4 hidden md:flex items-center justify-end overflow-hidden ml-auto">
                       {channel.category && (
                         <span
-                          className={`inline-flex items-center max-w-full h-[26px] px-2.5 rounded-lg border text-label-md text-on-surface-variant truncate ${isSelected ? 'border-outline' : 'border-outline-variant'}`}
+                          className={`inline-flex items-center max-w-full h-[26px] px-2.5 rounded-lg text-label-md truncate ${isSelected ? 'tag-on-selected' : 'bg-surface-container-highest text-on-surface-variant'}`}
                           title={channel.category}
                         >
                           <span className="truncate">{channel.category}</span>
@@ -714,26 +717,24 @@ export default function ChannelPoolViewer({ sourceId, source, onRetry, isRetryin
         )}
       </div>
 
-      {/* Phones: while channels are selected, this bar covers the tab bar (like Android's own
-          selection bars) with the one thing to do with them. */}
+      {/* Phones: while channels are selected, a floating toolbar above the tab bar holds the
+          one thing to do with them. */}
       {isPhone && selectedEntries.size > 0 && (
-        <div className="md:hidden fixed inset-x-0 bottom-0 z-40 pb-safe bg-surface-container text-on-surface shadow-level-2">
-          <div className="h-16 flex items-center gap-1 pl-1 pr-3">
-            <button
-              onClick={() => setSelectedEntries(new Map())}
-              className="md-btn icon-btn w-12 h-12 text-on-surface"
-              aria-label="Clear selection"
-            >
-              <Icon name="close" className="text-[24px]" />
-            </button>
-            <span className="flex-1 min-w-0 truncate text-title-md">
-              {selectedEntries.size} selected
-            </span>
-            <button onClick={() => openAddModal(null)} className="md-btn btn btn-filled">
-              <Icon name="add" className="text-[20px]" />
-              Add to playlist
-            </button>
-          </div>
+        <div className="md:hidden toolbar-float pr-2">
+          <button
+            onClick={() => setSelectedEntries(new Map())}
+            className="md-btn icon-btn w-12 h-12"
+            aria-label="Clear selection"
+          >
+            <Icon name="close" className="text-[24px]" />
+          </button>
+          <span className="min-w-0 truncate px-1 mr-2 text-title-sm-emph">
+            {selectedEntries.size} selected
+          </span>
+          <button onClick={() => openAddModal(null)} className="md-btn btn btn-filled">
+            <Icon name="add" className="text-[20px]" />
+            Add to playlist
+          </button>
         </div>
       )}
 

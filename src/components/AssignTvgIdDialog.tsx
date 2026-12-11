@@ -4,6 +4,7 @@ import { useStore, notifyError, notifyInfo } from '../store';
 import ChannelLogo from './ChannelLogo';
 import Dialog from './Dialog';
 import Icon from './Icon';
+import LoadingIndicator from './LoadingIndicator';
 
 interface AssignTvgIdDialogProps {
   open: boolean;
@@ -189,7 +190,7 @@ export default function AssignTvgIdDialog({ open, onClose, epgChannelId, epgDisp
                 >
                   {isExpanded ? <Icon name="keyboard_arrow_down" className="text-[24px] text-on-surface-variant" /> : <Icon name="chevron_right" className="text-[24px] text-on-surface-variant" />}
                   <span className="text-label-lg text-on-surface">{playlist.name}</span>
-                  {isLoading && <Icon name="progress_activity" className="text-[16px] animate-spin text-on-surface-variant ml-auto" />}
+                  {isLoading && <LoadingIndicator size={16} className="text-on-surface-variant ml-auto" />}
                 </button>
 
                 {isExpanded && !isLoading && (
@@ -263,7 +264,7 @@ export default function AssignTvgIdDialog({ open, onClose, epgChannelId, epgDisp
             disabled={selectedChannels.size === 0 || isSubmitting}
             className="md-btn btn btn-filled"
           >
-            {isSubmitting && <Icon name="progress_activity" className="text-[20px] animate-spin" />}
+            {isSubmitting && <LoadingIndicator size={20} className="text-current" />}
             Assign to {selectedChannels.size} {selectedChannels.size === 1 ? 'channel' : 'channels'}
           </button>
         </div>

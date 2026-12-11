@@ -3,6 +3,7 @@ import { api, triggerEpgRefresh, EpgSource } from '../apiClient';
 import { notifyError } from '../store';
 import Dialog from './Dialog';
 import Icon from './Icon';
+import LoadingIndicator from './LoadingIndicator';
 
 interface AddEpgSourceDialogProps {
   open: boolean;
@@ -265,7 +266,7 @@ export default function AddEpgSourceDialog({ open, onClose, editingSource }: Add
               disabled={!isFormValid() || isSubmitting}
               className="md-btn btn btn-filled"
             >
-              {isSubmitting && <Icon name="progress_activity" className="text-[20px] animate-spin" />}
+              {isSubmitting && <LoadingIndicator size={20} className="text-current" />}
               {editingSource ? 'Save changes' : 'Add source'}
             </button>
           </div>

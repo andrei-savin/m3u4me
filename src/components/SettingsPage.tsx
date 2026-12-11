@@ -17,6 +17,7 @@ import SyncFieldToggles from './SyncFieldToggles';
 import Dialog from './Dialog';
 import BackupDropZone, { describeRestoredBackup, restoreErrorMessage } from './BackupDropZone';
 import Icon from './Icon';
+import LoadingIndicator from './LoadingIndicator';
 
 export default function SettingsPage() {
   const navigate = useNavigate();
@@ -340,8 +341,8 @@ export default function SettingsPage() {
                       onClick={() => setColorStyle(style.id)}
                       role="radio"
                       aria-checked={selected}
-                      className={`md-btn flex items-center gap-2.5 h-12 pl-2.5 pr-3 rounded-xl border text-left text-label-lg ${
-                        selected ? 'border-transparent bg-secondary-container text-on-secondary-container' : 'border-outline-variant text-on-surface'
+                      className={`md-btn flex items-center gap-2.5 h-12 pl-2.5 pr-3 border text-left ${
+                        selected ? 'border-transparent rounded-2xl bg-primary-container text-on-primary-container text-label-lg-emph' : 'rounded-xl border-outline-variant text-on-surface text-label-lg'
                       }`}
                     >
                       <span className="flex shrink-0 w-9 h-6 rounded-full overflow-hidden ring-1 ring-outline-variant" aria-hidden="true">
@@ -556,7 +557,7 @@ export default function SettingsPage() {
             >
               <div className="flex flex-wrap gap-2">
                 <button onClick={handleDownloadBackup} disabled={downloadingBackup} className="md-btn btn btn-filled">
-                  {downloadingBackup ? <Icon name="progress_activity" className="text-[20px] animate-spin" /> : <Icon name="download" className="text-[20px]" />}
+                  {downloadingBackup ? <LoadingIndicator size={20} className="text-current" /> : <Icon name="download" className="text-[20px]" />}
                   Download backup
                 </button>
                 <button onClick={() => setRestoreOpen(true)} className="md-btn btn btn-outlined">
@@ -642,7 +643,7 @@ export default function SettingsPage() {
               Cancel
             </button>
             <button onClick={handleRestore} disabled={!restoreFile || restoring} className="md-btn btn btn-text text-error">
-              {restoring && <Icon name="progress_activity" className="text-[20px] animate-spin" />}
+              {restoring && <LoadingIndicator size={20} className="text-current" />}
               Replace everything
             </button>
           </div>
@@ -656,15 +657,18 @@ export default function SettingsPage() {
   );
 }
 
-/** One card on the Settings screen: an icon and title, then its rows. */
+/**
+ * One group on the Settings screen: an icon and title on the page, then its rows as a
+ * segmented list (M3 Expressive lists: each row its own tile, 2px apart, see `.list-seg`).
+ */
 function SettingsSection({ icon, title, children }: { icon: React.ReactNode; title: string; children: React.ReactNode }) {
   return (
-    <section className="bg-pane border border-pane-border rounded-2xl overflow-hidden">
-      <div className="flex items-center gap-3 px-6 pt-5 pb-1">
+    <section>
+      <div className="flex items-center gap-3 px-4 pt-4 pb-3">
         <span className="text-primary flex">{icon}</span>
-        <h2 className="text-title-md text-on-surface">{title}</h2>
+        <h2 className="text-title-md-emph text-on-surface">{title}</h2>
       </div>
-      <div className="divide-y divide-outline-variant/60">{children}</div>
+      <div className="list-seg">{children}</div>
     </section>
   );
 }

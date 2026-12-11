@@ -24,12 +24,12 @@ export default function Switch({
       aria-label={label}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={`relative inline-flex items-center w-[52px] h-8 shrink-0 rounded-full border-2 cursor-pointer transition-colors duration-200 disabled:opacity-40 disabled:cursor-default focus-visible:outline-3 focus-visible:outline-secondary focus-visible:outline-offset-2 ${
+      className={`relative inline-flex items-center w-[52px] h-8 shrink-0 rounded-full border-2 cursor-pointer md-switch-track disabled:opacity-40 disabled:cursor-default focus-visible:outline-3 focus-visible:outline-secondary focus-visible:outline-offset-2 ${
         checked ? 'bg-primary border-primary' : 'bg-surface-container-highest border-outline'
       }`}
     >
       <span
-        className={`absolute flex items-center justify-center rounded-full transition-all duration-200 ease-[var(--md-standard)] ${
+        className={`md-switch-handle absolute flex items-center justify-center rounded-full ${
           checked ? 'left-[22px] w-6 h-6 bg-on-primary text-primary' : 'left-[6px] w-4 h-4 bg-outline'
         }`}
       >

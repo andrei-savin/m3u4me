@@ -1,4 +1,4 @@
-import { useState, useEffect, type ReactNode, type CSSProperties } from 'react';
+import React, { useState, useEffect, type ReactNode, type CSSProperties } from 'react';
 import Icon from './Icon';
 
 export interface OverflowMenuItem {
@@ -9,6 +9,13 @@ export interface OverflowMenuItem {
   danger?: boolean;
   /** Small grey text on the right, e.g. a count. */
   hint?: string;
+  /**
+   * For an on/off setting (e.g. "Hide stream links"): true shows the row switched on, in the
+   * tertiary colour with a tick in place of its icon (M3 Expressive menus' selected state).
+   */
+  checked?: boolean;
+  /** Draws a thin line above this row, to separate it from the actions before it. */
+  dividerBefore?: boolean;
 }
 
 /**
@@ -68,16 +75,22 @@ export default function OverflowMenu({
           <div
             className={`md-menu menu absolute right-0 ${openUp ? 'bottom-full mb-1 origin-bottom' : 'top-full mt-1'} z-50 min-w-56 max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-6rem)] overflow-y-auto`}
           >
-            {visibleItems.map(item => (
-              <button
-                key={item.label}
-                onClick={() => { setOpen(false); item.onClick(); }}
-                className={`md-btn menu-item ${item.danger ? 'text-error' : ''}`}
-              >
-                {item.icon && <span className={`shrink-0 flex ${item.danger ? '' : 'text-on-surface-variant'}`}>{item.icon}</span>}
-                <span className="flex-1 truncate">{item.label}</span>
-                {item.hint && <span className="shrink-0 text-label-md text-on-surface-variant">{item.hint}</span>}
-              </button>
+            {visibleItems.map((item, index) => (
+              <React.Fragment key={item.label}>
+                {item.dividerBefore && index > 0 && <div className="menu-divider" role="separator" />}
+                <button
+                  onClick={() => { setOpen(false); item.onClick(); }}
+                  role={item.checked === undefined ? undefined : 'menuitemcheckbox'}
+                  aria-checked={item.checked}
+                  className={`md-btn menu-item ${item.danger ? 'text-error' : ''} ${item.checked ? 'menu-item-on' : ''}`}
+                >
+                  {item.checked
+                    ? <span className="shrink-0 flex"><Icon name="check" className="text-[24px]" /></span>
+                    : item.icon && <span className={`shrink-0 flex ${item.danger ? '' : 'text-on-surface-variant'}`}>{item.icon}</span>}
+                  <span className="flex-1 truncate">{item.label}</span>
+                  {item.hint && <span className="shrink-0 text-label-md text-on-surface-variant">{item.hint}</span>}
+                </button>
+              </React.Fragment>
             ))}
           </div>
         </>

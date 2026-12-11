@@ -311,8 +311,9 @@ export default function Home() {
               {/* ── Recent activity ────────────────────────────────────────── */}
               <section>
                 <SectionTitle>Recent activity</SectionTitle>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className={`${CARD} flex gap-4 p-5 min-w-0`}>
+                {/* A segmented list (M3 Expressive): each item its own tile, 2px apart. */}
+                <div className="list-seg">
+                  <div className="flex gap-4 p-5 min-w-0">
                     <Icon name="download" className="text-primary mt-0.5" />
                     <div className="min-w-0">
                       <h3 className="text-title-sm text-on-surface">Last playlist fetch</h3>
@@ -331,7 +332,7 @@ export default function Home() {
                       navigate('/sources');
                     }}
                     disabled={!additions}
-                    className={`${additions ? 'md-btn' : 'cursor-default'} ${CARD} flex gap-4 p-5 min-w-0 text-left`}
+                    className={`${additions ? 'md-btn' : 'cursor-default'} flex gap-4 p-5 min-w-0 text-left`}
                   >
                     <Icon name="auto_awesome" className="text-primary mt-0.5" />
                     <span className="min-w-0 block">

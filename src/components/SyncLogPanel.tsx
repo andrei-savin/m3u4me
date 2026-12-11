@@ -4,6 +4,7 @@ import { useStore, notifyError } from '../store';
 import { formatTime } from '../utils/formatTime';
 import { SYNC_FIELD_LABELS } from './SyncFieldToggles';
 import Icon from './Icon';
+import LoadingIndicator from './LoadingIndicator';
 
 // "Today at 14:32" / "03.09.2026 at 14:32", same shape as the Sources update log.
 function formatWhen(ts: number, is24Hour: boolean): string {
@@ -141,7 +142,7 @@ export default function SyncLogPanel({
 
       <div className="flex-1 overflow-y-auto">
         {entries.length === 0 && loading ? (
-          <div className="flex justify-center py-10"><Icon name="progress_activity" className="text-[24px] animate-spin text-on-surface-variant" /></div>
+          <div className="flex justify-center py-10"><LoadingIndicator size={32} /></div>
         ) : entries.length === 0 && error ? (
           <div className="text-center py-10">
             <p className="text-body-md text-error">{error}</p>

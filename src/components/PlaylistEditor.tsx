@@ -29,6 +29,8 @@ import {
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import Icon from './Icon';
+import LoadingIndicator from './LoadingIndicator';
+import ProgressBar from './ProgressBar';
 
 /* ── Inline text-field style used for in-row editing ─────────────────────── */
 const inlineInputCls = 'border-b-2 border-primary bg-transparent text-body-md text-on-surface px-0.5 py-0 focus:outline-none w-full';
@@ -123,12 +125,13 @@ function SortableChannelItem({
     if (e.key === 'Escape') { setEditingField(null); if (activeEditId === channel.id) setActiveEditId(null); }
   };
 
-  // A search jump flashes the row; a selected row uses the selection colour; otherwise a
-  // light wash on hover. No zebra stripes: the hairlines between rows are enough.
+  // A search jump flashes the row; a selected row gets the rounded selection fill
+  // (`row-selected`, see index.css); otherwise a light wash on hover. No zebra stripes:
+  // the hairlines between rows are enough.
   const rowBg = isHighlighted
     ? 'bg-tertiary-container'
     : isSelected
-      ? 'bg-secondary-container'
+      ? 'row-selected'
       : 'hover:bg-on-surface/[0.06]';
   // With a mouse, the drag handle and the eye/delete buttons appear when the row is hovered
   // (or focused from the keyboard); touch screens show them all the time.
@@ -142,7 +145,7 @@ function SortableChannelItem({
       ref={setNodeRef}
       style={style}
       // Touch screens get taller rows, to fit the 44px buttons with room around them.
-      className={`relative flex items-center h-14 no-hover:h-16 pl-2 border-b border-outline-variant/60 group transition-colors ${rowBg}`}
+      className={`row-selectable relative flex items-center h-14 no-hover:h-16 pl-2 border-b border-outline-variant/60 group transition-colors ${rowBg}`}
       onContextMenu={onRightClick}
     >
 
@@ -349,7 +352,7 @@ function SortableChannelItem({
           the backend and then waits on a full channels refetch before the row shows the
           new value, which used to read as a stall. This indeterminate bar covers the row
           for that stretch instead. */}
-      {isSaving && <div className="md-progress text-primary bg-primary/15" />}
+      {isSaving && <div className="md-progress" />}
     </div>
   );
 }
@@ -394,7 +397,7 @@ function PhoneChannelRow({
     else onOpen(channel.id);
   };
 
-  const rowBg = isHighlighted ? 'bg-tertiary-container' : isSelected ? 'bg-secondary-container' : '';
+  const rowBg = isHighlighted ? 'bg-tertiary-container' : isSelected ? 'row-selected' : '';
   const dim = channel.isHidden ? 'opacity-50' : '';
 
   return (
@@ -405,7 +408,7 @@ function PhoneChannelRow({
       // select-none and no callout: a long-press selects the row instead of selecting text or
       // opening the phone's own link/image menu. preventDefault stops Android's long-press
       // from also opening the desktop right-click menu.
-      className={`relative flex items-center h-16 pl-4 border-b border-outline-variant/60 select-none [-webkit-touch-callout:none] ${reorderMode ? '' : 'cursor-pointer active:bg-on-surface/[0.08]'} ${rowBg}`}
+      className={`row-selectable relative flex items-center h-16 pl-4 border-b border-outline-variant/60 select-none [-webkit-touch-callout:none] ${reorderMode ? '' : 'cursor-pointer active:bg-on-surface/[0.08]'} ${rowBg}`}
       onContextMenu={e => e.preventDefault()}
       onClick={handleTap}
       {...(reorderMode ? {} : longPress)}
@@ -456,7 +459,7 @@ function PhoneChannelRow({
         </div>
       )}
 
-      {isSaving && <div className="md-progress text-primary bg-primary/15" />}
+      {isSaving && <div className="md-progress" />}
     </div>
   );
 }
@@ -1180,8 +1183,8 @@ export default function PlaylistEditor({ playlistId, phoneMenuSlot }: { playlist
             {/* Stream checks: a small menu, or the progress while a check runs. */}
             <div className="relative">
               {healthProgress ? (
-                <div className="flex items-center gap-2 h-10 pl-3 pr-1 text-on-surface-variant">
-                  <Icon name="monitor_heart" className={`${headerIcon} animate-pulse text-primary`} />
+                <div className="flex items-center gap-3 h-10 pl-3 pr-1 text-on-surface-variant">
+                  <ProgressBar wavy value={healthProgress.done} max={healthProgress.total} label="Checking streams" className="w-24 @4xl:w-32" />
                   <span className="text-label-lg tabular-nums">{healthProgress.done}/{healthProgress.total}</span>
                   <button onClick={cancelHealthCheck} className="md-btn icon-btn w-8 h-8" title="Stop checking">
                     <Icon name="close" className="text-[20px]" />
@@ -1242,8 +1245,10 @@ export default function PlaylistEditor({ playlistId, phoneMenuSlot }: { playlist
                 channels.length > 0 && { label: 'Find & Replace', icon: <Icon name="find_replace" className="text-[24px]" />, onClick: openFindReplace },
                 channels.some(c => !c.isHidden) && { label: 'Channel list PDF', icon: <Icon name="picture_as_pdf" className="text-[24px]" />, onClick: () => setShowPdf(true) },
                 {
-                  label: hideUrls ? 'Show stream links' : 'Hide stream links',
-                  icon: hideUrls ? <Icon name="visibility" className="text-[24px]" /> : <Icon name="visibility_off" className="text-[24px]" />,
+                  label: 'Hide stream links',
+                  icon: <Icon name="visibility_off" className="text-[24px]" />,
+                  checked: hideUrls,
+                  dividerBefore: true,
                   onClick: () => setHideUrls(!hideUrls),
                 },
               ]}
@@ -1296,8 +1301,10 @@ export default function PlaylistEditor({ playlistId, phoneMenuSlot }: { playlist
             !healthProgress && healthStatus.size > 0 && { label: 'Clear check results', icon: <Icon name="close" className="text-[24px]" />, onClick: () => setHealthStatus(new Map()) },
             channels.some(c => !c.isHidden) && { label: 'Channel list PDF', icon: <Icon name="picture_as_pdf" className="text-[24px]" />, onClick: () => setShowPdf(true) },
             {
-              label: hideUrls ? 'Show stream links' : 'Hide stream links',
-              icon: hideUrls ? <Icon name="visibility" className="text-[24px]" /> : <Icon name="visibility_off" className="text-[24px]" />,
+              label: 'Hide stream links',
+              icon: <Icon name="visibility_off" className="text-[24px]" />,
+              checked: hideUrls,
+              dividerBefore: true,
               onClick: () => setHideUrls(!hideUrls),
             },
           ]}
@@ -1307,12 +1314,14 @@ export default function PlaylistEditor({ playlistId, phoneMenuSlot }: { playlist
 
       {/* ── Phones: stream check progress (on bigger screens it's in the header) ── */}
       {healthProgress && (
-        <div className="md:hidden shrink-0 flex items-center gap-3 h-12 pl-4 pr-1 bg-secondary-container text-on-secondary-container">
-          <Icon name="monitor_heart" className="text-[24px] shrink-0 animate-pulse" />
-          <span className="flex-1 min-w-0 text-body-md tabular-nums">
-            Checking streams… {healthProgress.done}/{healthProgress.total}
-          </span>
-          <button onClick={cancelHealthCheck} className="md-btn btn btn-text text-on-secondary-container">
+        <div className="md:hidden shrink-0 flex items-center gap-3 h-16 pl-4 pr-1 bg-surface-container-low text-on-surface">
+          <div className="flex-1 min-w-0 flex flex-col gap-1.5">
+            <span className="text-body-md tabular-nums">
+              Checking streams… {healthProgress.done} of {healthProgress.total}
+            </span>
+            <ProgressBar wavy value={healthProgress.done} max={healthProgress.total} label="Checking streams" />
+          </div>
+          <button onClick={cancelHealthCheck} className="md-btn btn btn-text">
             Stop
           </button>
         </div>
@@ -1333,7 +1342,8 @@ export default function PlaylistEditor({ playlistId, phoneMenuSlot }: { playlist
       {/* pb-24 keeps the last row clear of the round + button. */}
       <div ref={attachList} className="flex-1 overflow-y-auto pb-24">
         {loading ? (
-          <div className="flex items-center justify-center py-20 text-body-md text-on-surface-variant animate-pulse">
+          <div className="flex flex-col items-center justify-center gap-4 py-20 text-body-md text-on-surface-variant">
+            <LoadingIndicator size={48} />
             Loading channels…
           </div>
         ) : channels.length === 0 && channelsError ? (
@@ -1630,19 +1640,20 @@ export default function PlaylistEditor({ playlistId, phoneMenuSlot }: { playlist
         />
       )}
 
-      {/* Phones: while channels are selected (long-press a row), this bar covers the tab bar
-          with what to do with them; the rest is under ⋮. The desktop bar above doesn't fit. */}
+      {/* Phones: while channels are selected (long-press a row), a floating toolbar above the
+          tab bar holds what to do with them; the rest is under ⋮. The desktop bar above
+          doesn't fit. */}
       {isPhone && selectedIds.size > 0 && (() => {
         const selected = selectedChannels;
         const mostlyHidden = selectionMostlyHidden;
-        const iconBtn = 'md-btn icon-btn relative w-12 h-12';
+        // 44px buttons (the touch minimum) so the count still fits beside them on a 375px phone.
+        const iconBtn = 'md-btn icon-btn relative w-11 h-11';
         return (
-          <div className="md:hidden fixed inset-x-0 bottom-0 z-40 pb-safe bg-surface-container text-on-surface shadow-level-2">
-            <div className="h-16 flex items-center gap-0.5 px-1">
-              <button onClick={() => { setSelectedIds(new Set()); setLastSelectedId(null); }} className={`${iconBtn} text-on-surface`} aria-label="Clear selection">
+          <div className="md:hidden toolbar-float">
+              <button onClick={() => { setSelectedIds(new Set()); setLastSelectedId(null); }} className={iconBtn} aria-label="Clear selection">
                 <Icon name="close" className="text-[24px]" />
               </button>
-              <span className="flex-1 min-w-0 truncate px-1 text-title-md">
+              <span className="min-w-0 truncate px-1 text-title-sm-emph">
                 {selectedIds.size} selected
               </span>
               {/* An invisible native picker laid over the icon, so the phone shows its own list. */}
@@ -1667,12 +1678,12 @@ export default function PlaylistEditor({ playlistId, phoneMenuSlot }: { playlist
               >
                 {mostlyHidden ? <Icon name="visibility" className="text-[24px]" /> : <Icon name="visibility_off" className="text-[24px]" />}
               </button>
-              <button onClick={() => setShowBulkDeleteConfirm(true)} className={`${iconBtn} text-error`} aria-label="Delete" title="Delete">
+              <button onClick={() => setShowBulkDeleteConfirm(true)} className={`${iconBtn} bg-primary text-on-primary`} aria-label="Delete" title="Delete">
                 <Icon name="delete" className="text-[24px]" />
               </button>
               <OverflowMenu
                 openUp
-                buttonClassName="w-12 h-12"
+                buttonClassName="w-11 h-11"
                 items={[
                   {
                     label: selectedIds.size === displayedChannels.length ? 'Deselect all' : 'Select all in this category',
@@ -1684,7 +1695,6 @@ export default function PlaylistEditor({ playlistId, phoneMenuSlot }: { playlist
                   { label: 'Find & Replace in selection', icon: <Icon name="find_replace" className="text-[24px]" />, onClick: openFindReplace },
                 ]}
               />
-            </div>
           </div>
         );
       })()}

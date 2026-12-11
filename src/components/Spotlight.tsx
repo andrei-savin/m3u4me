@@ -5,6 +5,7 @@ import ChannelLogo from './ChannelLogo';
 import { useDebouncedValue } from '../utils/useDebouncedValue';
 import { foldText } from '../utils/foldText';
 import Icon from './Icon';
+import LoadingIndicator from './LoadingIndicator';
 
 // The first step of each result path, in the fixed display order groups always use —
 // My Playlists, then Sources, then EPG — regardless of which kind has the most hits.
@@ -198,10 +199,7 @@ export default function Spotlight({ onNavigate }: {
             className="flex-1 min-w-0 bg-transparent text-body-lg text-on-surface placeholder:text-on-surface-variant focus:outline-none"
           />
           {loading && (
-            <svg className="h-4 w-4 shrink-0 animate-spin text-on-surface-variant" viewBox="0 0 24 24" fill="none">
-              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" />
-            </svg>
+            <LoadingIndicator size={20} label="Searching" className="text-on-surface-variant" />
           )}
           <kbd className="hidden sm:inline-flex items-center h-6 px-2 rounded-md text-label-sm font-mono border border-outline-variant text-on-surface-variant">
             Esc

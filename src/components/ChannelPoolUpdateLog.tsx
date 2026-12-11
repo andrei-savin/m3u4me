@@ -5,6 +5,7 @@ import { formatTime } from '../utils/formatTime';
 import { useIsPhone } from '../utils/useIsPhone';
 import BottomSheet from './BottomSheet';
 import Icon from './Icon';
+import LoadingIndicator from './LoadingIndicator';
 
 
 export default function ChannelPoolUpdateLog() {
@@ -199,7 +200,7 @@ export default function ChannelPoolUpdateLog() {
     
       {loading && (
         <div className="flex justify-center py-4">
-          <Icon name="progress_activity" className="text-[24px] animate-spin text-on-surface-variant" />
+          <LoadingIndicator size={32} />
         </div>
       )}
 

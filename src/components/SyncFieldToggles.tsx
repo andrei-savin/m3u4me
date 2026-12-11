@@ -45,9 +45,9 @@ export default function SyncFieldToggles({
             aria-checked={checked}
             disabled={disabled}
             onClick={() => onChange({ ...value, [field]: !checked })}
-            className={`md-btn chip justify-start text-left disabled:opacity-40 ${checked ? 'chip-on' : 'text-on-surface'}`}
+            className={`md-btn chip justify-start text-left disabled:opacity-40 ${checked ? 'chip-on' : ''}`}
           >
-            {checked && <Icon name="check" className="text-[20px] shrink-0 -ml-1" />}
+            {checked && <Icon name="check" className="text-[18px] shrink-0" />}
             {SYNC_FIELD_LABELS[field]}
           </button>
         );

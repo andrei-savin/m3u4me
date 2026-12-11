@@ -92,22 +92,22 @@ export default function EpgProgramDialog({ programme, onClose, onAssignChannel }
 
           <div className="flex flex-wrap gap-2 mt-4">
             {programme.category && (
-              <span className="inline-flex items-center h-8 px-3 rounded-lg border border-outline-variant text-label-lg text-on-surface-variant">
+              <span className="inline-flex items-center h-7 px-2.5 rounded-lg bg-surface-container-highest text-label-md text-on-surface-variant">
                 {programme.category}
               </span>
             )}
             {programme.episodeNum && (
-              <span className="inline-flex items-center h-8 px-3 rounded-lg border border-outline-variant text-label-lg text-on-surface-variant">
+              <span className="inline-flex items-center h-7 px-2.5 rounded-lg bg-surface-container-highest text-label-md text-on-surface-variant">
                 Ep: {programme.episodeNum}
               </span>
             )}
             {programme.date && (
-              <span className="inline-flex items-center h-8 px-3 rounded-lg border border-outline-variant text-label-lg text-on-surface-variant">
+              <span className="inline-flex items-center h-7 px-2.5 rounded-lg bg-surface-container-highest text-label-md text-on-surface-variant">
                 Year: {programme.date}
               </span>
             )}
             {programme.rating && (
-              <span className="inline-flex items-center h-8 px-3 rounded-lg border border-outline-variant text-label-lg text-on-surface-variant">
+              <span className="inline-flex items-center h-7 px-2.5 rounded-lg bg-surface-container-highest text-label-md text-on-surface-variant">
                 Rating: {programme.rating}
               </span>
             )}

@@ -43,7 +43,7 @@ export default function MobileTabBar({
             <button
               key={id}
               onClick={() => { if (!isActive) navigate(path); }}
-              className={`flex flex-col items-center justify-center gap-1 text-label-md ${isActive ? 'text-on-surface font-semibold' : 'text-on-surface-variant'}`}
+              className={`flex flex-col items-center justify-center gap-1 ${isActive ? 'text-secondary text-label-md-emph' : 'text-on-surface-variant text-label-md'}`}
               aria-current={isActive ? 'page' : undefined}
             >
               {/* The active tab's icon sits in a pill, Material 3 style. */}

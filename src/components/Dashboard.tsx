@@ -554,8 +554,10 @@ export default function Dashboard({ activeView }: { activeView: 'playlists' | 'c
           },
           // Last, as in the playlist's own ⋮.
           (activeView === 'playlists' || activeView === 'channels') && {
-            label: hideUrls ? 'Show stream links' : 'Hide stream links',
-            icon: hideUrls ? <Icon name="visibility" className="text-[24px]" /> : <Icon name="visibility_off" className="text-[24px]" />,
+            label: 'Hide stream links',
+            icon: <Icon name="visibility_off" className="text-[24px]" />,
+            checked: hideUrls,
+            dividerBefore: true,
             onClick: () => setHideUrls(!hideUrls),
           },
         ]}

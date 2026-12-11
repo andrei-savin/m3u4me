@@ -58,7 +58,9 @@ function buildScheme(accent: string, style: ColorStyle, isDark: boolean): Dynami
   // A hand-edited or corrupted saved setting shouldn't leave the app without colours.
   const hex = /^#[0-9a-f]{6}$/i.test(accent) ? accent : FALLBACK_ACCENT;
   const recipe = COLOR_STYLES.find(s => s.id === style) ?? COLOR_STYLES[0];
-  return new recipe.scheme(Hct.fromInt(argbFromHex(hex)), isDark, 0);
+  // '2025' is the colour spec that ships with M3 Expressive: livelier containers and
+  // surfaces from the same accent. Without it the library still uses the original 2021 maths.
+  return new recipe.scheme(Hct.fromInt(argbFromHex(hex)), isDark, 0, '2025');
 }
 
 function schemeVariables(scheme: DynamicScheme): string {

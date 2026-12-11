@@ -8,6 +8,7 @@ import { foldText } from '../utils/foldText';
 import { useIsPhone } from '../utils/useIsPhone';
 import { useDebouncedValue } from '../utils/useDebouncedValue';
 import Icon from './Icon';
+import LoadingIndicator from './LoadingIndicator';
 import SourceActions from './SourceActions';
 
 export interface EpgViewerProps {
@@ -375,7 +376,7 @@ export default function EpgViewer({ sourceId, onAssignChannel, sourceName, onRef
   if (loading) {
     return emptyState(
       <>
-        <Icon name="progress_activity" className="text-[32px] animate-spin mb-4 text-primary" />
+        <LoadingIndicator size={48} className="mb-4" />
         <p>Loading EPG data…</p>
       </>
     );
