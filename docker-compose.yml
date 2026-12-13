@@ -1,6 +1,10 @@
 services:
   m3u4me:
-    build: .
+    # The ready-made image, published for every release. Works on regular PCs
+    # and servers (amd64) and on ARM devices like a Raspberry Pi (arm64).
+    # Prefer to build it yourself from the source? Replace this line with
+    # "build: ." and run the commands in the whole m3u4me folder.
+    image: ghcr.io/andrei-savin/m3u4me:latest
     container_name: m3u4me
     # Change the left-hand number to use a different port on your machine.
     ports:

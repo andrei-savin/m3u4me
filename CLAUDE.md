@@ -328,7 +328,7 @@ Four supported install paths, all documented in the README:
 2. **`scripts/m3u4me`**, installed to `/usr/local/bin` by `install.sh`. Only for `install.sh` installs: systemd only, no PM2. Provides `update`, `status`, `logs`, `start`/`stop`/`restart`, `version`, and `uninstall [--purge]`.
    - `update` checks the service is actually answering on `/api/auth/status` after restarting. If any step fails (checkout, `npm ci`, build, or start), it checks out the previous release, reinstalls and rebuilds it, and restarts it if the new one had already been started.
    - Both scripts run `git` and `npm` as the `m3u4me` user via `run_as_app`. That way git never refuses the repo for "dubious ownership", and root's git config is never touched.
-3. **Docker**: `Dockerfile` (node:22-alpine, healthcheck on `/api/auth/status`) plus `docker-compose.yml` (`./data` volume).
+3. **Docker**: `Dockerfile` (node:22-alpine, healthcheck on `/api/auth/status`) plus `docker-compose.yml` (`./data` volume). The compose file uses the published image `ghcr.io/andrei-savin/m3u4me:latest`, so users only download that one file (`build: .` is the documented alternative). `.github/workflows/docker.yml` builds and publishes the image (amd64 + arm64) when a `v*` tag is pushed, tagged `X.Y.Z`, `X.Y`, `X` and `latest`. Pushing changes to that workflow needs a GitHub token with the `workflow` scope.
 4. **Manual PM2**: `ecosystem.config.cjs`.
 
 **`install.sh` and `m3u4me update` deploy the newest `v*` git tag, not `main`.** Code changes reach script-installed users only once a release is tagged. `install.sh` itself is fetched from `main` directly, but installs the `scripts/m3u4me` found in the checked-out tag, and only warns if the tag predates it. So push changes to either script together with a release tag. Shell scripts stay heavily commented because users are told to read them before piping into `sudo bash`.
@@ -336,6 +336,6 @@ Four supported install paths, all documented in the README:
 Release convention, from git history:
 - Bump `version` in `package.json` and `package-lock.json`.
 - Make one commit titled `Release vX.Y.Z: <summary>` with a user-facing changelog body.
-- Tag `vX.Y.Z` and publish a GitHub release. The in-app update banner compares against the GitHub release.
+- Tag `vX.Y.Z` and publish a GitHub release. The in-app update banner compares against the GitHub release. The tag push also publishes the Docker image; check that the "Publish Docker Image" run in the Actions tab succeeded.
 
 Only commit, tag, push or release when explicitly asked.

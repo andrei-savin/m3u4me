@@ -71,15 +71,37 @@ Once it is installed, you get an `m3u4me` command to look after it:
 
 ## Option 2: Docker
 
+m3u4me has a ready-made image for regular PCs and servers and for ARM devices like a Raspberry Pi. All you need is its `docker-compose.yml` file, in a folder of its own:
+
 ```bash
-git clone https://github.com/andrei-savin/m3u4me.git
+mkdir m3u4me
 cd m3u4me
+curl -fsSLO https://raw.githubusercontent.com/andrei-savin/m3u4me/main/docker-compose.yml
 docker compose up -d
 ```
 
 m3u4me will be running at http://localhost:8080. Your playlists are stored in the `data` folder next to `docker-compose.yml`.
 
 To use a different port, change it in `docker-compose.yml` and run the last command again.
+
+<details>
+<summary><b>Prefer to build the image yourself?</b></summary>
+<br/>
+
+Download the whole project instead:
+
+```bash
+git clone https://github.com/andrei-savin/m3u4me.git
+cd m3u4me
+```
+
+Then open `docker-compose.yml`, replace the `image:` line with `build: .`, and start it:
+
+```bash
+docker compose up -d --build
+```
+
+</details>
 
 Next: [First steps](first-steps.md).
 

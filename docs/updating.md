@@ -23,14 +23,32 @@ That is the entire update. It fetches the newest release, rebuilds the app, rest
 
 ## If you use Docker
 
-In the m3u4me folder, run:
+In the m3u4me folder (the one with `docker-compose.yml`), run:
+
+```bash
+docker compose pull
+```
+```bash
+docker compose up -d
+```
+
+The first command downloads the newest image, the second restarts m3u4me with it.
+
+<details>
+<summary><b>Installed by downloading the whole project, before ready-made images existed?</b></summary>
+<br/>
+
+Run this once first, in the m3u4me folder. It switches your `docker-compose.yml` to the ready-made image, and from then on the two commands above are all you need:
 
 ```bash
 git pull --ff-only
 ```
-```bash
-docker compose up -d --build
-```
+
+If git says your local changes would be overwritten (for example because you changed the port), skip that command. Instead, open `docker-compose.yml` and replace the line `build: .` with `image: ghcr.io/andrei-savin/m3u4me:latest`.
+
+If you build the image yourself (`build: .` in `docker-compose.yml`), keep updating with `git pull --ff-only` and then `docker compose up -d --build`.
+
+</details>
 
 ## If you installed manually with PM2
 
