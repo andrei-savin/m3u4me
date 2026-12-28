@@ -574,6 +574,10 @@ body {
       border-radius var(--md-spring-fast-spatial-ms) var(--md-spring-fast-spatial),
       background-color var(--md-spring-fast-effects-ms) var(--md-spring-fast-effects);
   }
+  /* `isolation` keeps a popup's z-index inside its own row, so the rows below would cover
+     it (the Logo URL popup). Lift the row while it holds an open popup, but keep it under
+     the sticky table header (z-10). */
+  .row-selectable:has(.md-menu) { z-index: 5; }
   .row-selected { color: var(--md-on-primary-container); }
   .row-selected::before { background-color: var(--md-primary-container); border-radius: 1rem; }
 
