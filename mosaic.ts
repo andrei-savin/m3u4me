@@ -25,6 +25,7 @@ export type MosaicLayoutId =
   | "1+3-right"
   | "1+3-bottom"
   | "3x2"
+  | "3x3"
   | "custom";
 
 export type MosaicAudioMode = "slot" | "tracks" | "mix" | "mute";
@@ -134,7 +135,7 @@ export const DEFAULT_MOSAIC_SETTINGS: MosaicPluginSettings = {
 };
 
 const VALID_LAYOUTS = new Set<MosaicLayoutId>([
-  "2x1", "1x2", "pip", "1+2-right", "3x1", "2x2", "1+3-right", "1+3-bottom", "3x2", "custom",
+  "2x1", "1x2", "pip", "1+2-right", "3x1", "2x2", "1+3-right", "1+3-bottom", "3x2", "3x3", "custom",
 ]);
 const VALID_AUDIO_MODES = new Set<MosaicAudioMode>(["slot", "tracks", "mix", "mute"]);
 const VALID_RESOLUTIONS = new Set<MosaicResolution>(["540p", "720p", "1080p"]);
@@ -482,7 +483,7 @@ function validateMosaicBody(body: any): { error?: string; data?: Omit<Mosaic, "i
   const layout = VALID_LAYOUTS.has(body?.layout) ? (body.layout as MosaicLayoutId) : "2x2";
   const rawSlots = Array.isArray(body?.slots) ? body.slots : [];
   if (rawSlots.length < 2) return { error: "Pick at least 2 channels for a mosaic." };
-  if (rawSlots.length > 6) return { error: "A mosaic can have at most 6 channels." };
+  if (rawSlots.length > 9) return { error: "A mosaic can have at most 9 channels." };
 
   const slots: MosaicSlot[] = [];
   for (let i = 0; i < rawSlots.length; i++) {

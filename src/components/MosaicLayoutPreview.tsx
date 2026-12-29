@@ -109,6 +109,22 @@ export const MOSAIC_PRESETS: MosaicLayoutPreset[] = [
       { x: 2 / 3, y: 0.5, w: 1 / 3, h: 0.5 },
     ],
   },
+  {
+    id: '3x3',
+    label: '3×3 grid',
+    description: '9 equal tiles',
+    boxes: [
+      { x: 0, y: 0, w: 1 / 3, h: 1 / 3 },
+      { x: 1 / 3, y: 0, w: 1 / 3, h: 1 / 3 },
+      { x: 2 / 3, y: 0, w: 1 / 3, h: 1 / 3 },
+      { x: 0, y: 1 / 3, w: 1 / 3, h: 1 / 3 },
+      { x: 1 / 3, y: 1 / 3, w: 1 / 3, h: 1 / 3 },
+      { x: 2 / 3, y: 1 / 3, w: 1 / 3, h: 1 / 3 },
+      { x: 0, y: 2 / 3, w: 1 / 3, h: 1 / 3 },
+      { x: 1 / 3, y: 2 / 3, w: 1 / 3, h: 1 / 3 },
+      { x: 2 / 3, y: 2 / 3, w: 1 / 3, h: 1 / 3 },
+    ],
+  },
 ];
 
 export function getPresetById(id: MosaicLayoutId): MosaicLayoutPreset | undefined {

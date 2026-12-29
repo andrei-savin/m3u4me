@@ -38,14 +38,30 @@ function AddMosaicToPlaylistModal({
   playlists: Playlist[];
   onClose: (added?: boolean) => void;
 }) {
+  const defaultCategoryFor = (pl?: Playlist) => {
+    if (pl?.defaultMosaicCategory && pl.categories.includes(pl.defaultMosaicCategory)) {
+      return pl.defaultMosaicCategory;
+    }
+    return '';
+  };
+
   const [selectedPlaylist, setSelectedPlaylist] = useState(playlists[0]?.id ?? '');
-  // Matches regular Sources' AddToPlaylistModal: pick an existing category in the playlist,
-  // or keep the mosaic's own default category (which auto-creates the category if needed).
-  const [categoryOverride, setCategoryOverride] = useState('');
+  // Pre-selects this playlist's saved default mosaic category when configured, so users don't
+  // get prompted to create a new "Mosaics" category every time.
+  const [categoryOverride, setCategoryOverride] = useState(() => defaultCategoryFor(playlists[0]));
+  const [saveAsDefault, setSaveAsDefault] = useState(false);
   const [adding, setAdding] = useState(false);
 
   const playlist = playlists.find(p => p.id === selectedPlaylist);
   const defaultCategory = mosaic.category || 'Mosaics';
+  const isAlreadyPlaylistDefault = Boolean(categoryOverride && playlist?.defaultMosaicCategory === categoryOverride);
+
+  const handlePlaylistChange = (nextId: string) => {
+    setSelectedPlaylist(nextId);
+    const nextPl = playlists.find(p => p.id === nextId);
+    setCategoryOverride(defaultCategoryFor(nextPl));
+    setSaveAsDefault(false);
+  };
 
   const handleAdd = async () => {
     if (!selectedPlaylist) return;
@@ -59,6 +75,9 @@ function AddMosaicToPlaylistModal({
         tvgId: null,
         category: categoryOverride.trim() || defaultCategory,
       }]);
+      if (saveAsDefault && categoryOverride) {
+        await api.updatePlaylist(selectedPlaylist, { defaultMosaicCategory: categoryOverride });
+      }
       triggerRefresh();
       triggerMosaicRefresh();
       notifyInfo(`Added "${mosaic.name}" to ${playlist?.name || 'playlist'}.`);
@@ -86,7 +105,7 @@ function AddMosaicToPlaylistModal({
           <label className="field-label">Playlist</label>
           <select
             value={selectedPlaylist}
-            onChange={e => { setSelectedPlaylist(e.target.value); setCategoryOverride(''); }}
+            onChange={e => handlePlaylistChange(e.target.value)}
             className="field bg-dialog max-md:text-base"
           >
             {playlists.map(pl => <option key={pl.id} value={pl.id}>{pl.name}</option>)}
@@ -94,19 +113,35 @@ function AddMosaicToPlaylistModal({
           </select>
         </div>
         <div>
-          <label className="field-label">
-            Category override <span className="font-normal">(optional)</span>
-          </label>
+          <label className="field-label">Category</label>
           <select
             value={categoryOverride}
-            onChange={e => setCategoryOverride(e.target.value)}
+            onChange={e => { setCategoryOverride(e.target.value); setSaveAsDefault(false); }}
             className="field bg-dialog max-md:text-base"
           >
             <option value="">Keep mosaic category ({defaultCategory})</option>
             {playlist?.categories?.map(cat => (
-              <option key={cat} value={cat}>{cat}</option>
+              <option key={cat} value={cat}>
+                {cat}{playlist.defaultMosaicCategory === cat ? ' (default)' : ''}
+              </option>
             ))}
           </select>
+          {categoryOverride && !isAlreadyPlaylistDefault && playlist && (
+            <label className="mt-2.5 flex items-center gap-2.5 cursor-pointer text-body-sm text-on-surface-variant">
+              <input
+                type="checkbox"
+                checked={saveAsDefault}
+                onChange={e => setSaveAsDefault(e.target.checked)}
+                className="h-4 w-4 shrink-0 cursor-pointer accent-primary"
+              />
+              <span>Remember "{categoryOverride}" as the default mosaic category for {playlist.name}</span>
+            </label>
+          )}
+          {isAlreadyPlaylistDefault && playlist && (
+            <p className="mt-1.5 text-body-sm text-on-surface-variant">
+              Saved as the default mosaic category for {playlist.name} (you can change this in Settings → Plugins).
+            </p>
+          )}
         </div>
       </div>
       <div className="flex justify-end gap-2 px-6 py-5">
@@ -411,7 +446,10 @@ export default function MosaicViewer({
                       </div>
 
                       <p className="text-body-sm text-on-surface-variant line-clamp-2">
-                        {mosaic.slots.map(s => s.snapshot.name).join(' · ')}
+                        {mosaic.slots.map(s => {
+                          const srcName = sources.find(src => src.id === s.sourceId)?.name;
+                          return srcName ? `${s.snapshot.name} (${srcName})` : s.snapshot.name;
+                        }).join(' · ')}
                       </p>
 
                       {mosaic.missingSlots.length > 0 && (

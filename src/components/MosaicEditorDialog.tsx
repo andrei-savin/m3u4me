@@ -193,12 +193,12 @@ export default function MosaicEditorDialog({ open, editing, sources, onClose, on
   };
 
   const handleAddCustomTile = () => {
-    if (slots.length >= 6) return;
-    // Place new tile neatly in a bottom/right spot on the 12x12 grid.
+    if (slots.length >= 9) return;
+    // Place new tile neatly on a 3x3 cadence across the 12x12 grid.
     const idx = slots.length;
     const col = (idx % 3) * 4;
-    const row = idx >= 3 ? 6 : 0;
-    const nextBox = snapBoxToGrid({ x: col / 12, y: row / 12, w: 4 / 12, h: 6 / 12 });
+    const row = Math.floor(idx / 3) * 4;
+    const nextBox = snapBoxToGrid({ x: col / 12, y: row / 12, w: 4 / 12, h: 4 / 12 });
     setSlots(prev => [...prev, { ...nextBox, sourceId: '', poolEntryId: '', snapshot: null, fit: 'contain' }]);
     setSelectedIdx(slots.length);
   };
@@ -337,6 +337,8 @@ export default function MosaicEditorDialog({ open, editing, sources, onClose, on
     setSlots(prev => prev.map((s, i) => i === selectedIdx ? { ...s, fit } : s));
   };
 
+  const sourceNameById = useMemo(() => new Map(sources.map(s => [s.id, s.name])), [sources]);
+
   // Provider connection warning when multiple tiles come from the same provider source.
   const sharedSourceWarnings = useMemo(() => {
     const counts = new Map<string, number>();
@@ -347,10 +349,10 @@ export default function MosaicEditorDialog({ open, editing, sources, onClose, on
     return [...counts.entries()]
       .filter(([, count]) => count >= 2)
       .map(([sourceId, count]) => ({
-        sourceName: sources.find(s => s.id === sourceId)?.name || 'this source',
+        sourceName: sourceNameById.get(sourceId) || 'this source',
         count,
       }));
-  }, [slots, sources]);
+  }, [slots, sourceNameById]);
 
   const missingTileIndex = slots.findIndex(s => !s.snapshot);
   const selectedSlot = slots[selectedIdx];
@@ -454,7 +456,7 @@ export default function MosaicEditorDialog({ open, editing, sources, onClose, on
             {layout === 'custom' ? 'Drag tiles to move, drag corner to resize (12×12 grid)' : `${slots.length} tiles`}
           </span>
         </div>
-        <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+        <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-6 gap-2">
           {MOSAIC_PRESETS.map(preset => {
             const selected = layout === preset.id;
             return (
@@ -522,6 +524,8 @@ export default function MosaicEditorDialog({ open, editing, sources, onClose, on
               const isSelected = idx === selectedIdx;
               const isSwapSource = swapFromIdx === idx;
               const isPrimaryAudio = (audioMode === 'slot' || audioMode === 'tracks') && idx === audioSlotIndex;
+              const sourceName = slot.sourceId ? sourceNameById.get(slot.sourceId) : undefined;
+              const denseTile = slots.length >= 6 || slot.w <= 0.35 || slot.h <= 0.35;
               return (
                 <div
                   key={idx}
@@ -538,7 +542,7 @@ export default function MosaicEditorDialog({ open, editing, sources, onClose, on
                   className={`absolute box-border ${layout === 'custom' ? 'cursor-move touch-none' : 'cursor-pointer'}`}
                 >
                   <div
-                    className={`relative w-full h-full rounded-xl flex flex-col items-center justify-center p-2 text-center overflow-hidden transition-shadow ${
+                    className={`relative w-full h-full rounded-xl flex flex-col items-center justify-center ${denseTile ? 'p-1.5' : 'p-2'} text-center overflow-hidden transition-shadow ${
                       slot.snapshot
                         ? 'bg-surface-container/95 text-on-surface'
                         : 'bg-surface-container-highest/80 text-on-surface-variant border border-dashed border-outline'
@@ -551,37 +555,52 @@ export default function MosaicEditorDialog({ open, editing, sources, onClose, on
                     }`}
                   >
                     {/* Top-left slot number + audio indicator */}
-                    <div className="absolute top-1.5 left-1.5 flex items-center gap-1">
-                      <span className={`inline-flex items-center justify-center w-5 h-5 rounded-full text-[11px] font-semibold ${
+                    <div className="absolute top-1 left-1 flex items-center gap-1">
+                      <span className={`inline-flex items-center justify-center ${denseTile ? 'w-4 h-4 text-[10px]' : 'w-5 h-5 text-[11px]'} rounded-full font-semibold ${
                         isSelected ? 'bg-primary text-on-primary' : 'bg-surface-container-highest text-on-surface-variant'
                       }`}>
                         {idx + 1}
                       </span>
                       {isPrimaryAudio && (
                         <span
-                          className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-secondary-container text-on-secondary-container"
+                          className={`inline-flex items-center justify-center ${denseTile ? 'w-4 h-4' : 'w-5 h-5'} rounded-full bg-secondary-container text-on-secondary-container`}
                           title={audioMode === 'tracks' ? 'Default audio track' : 'Audio source'}
                         >
-                          <Icon name="volume_up" className="text-[13px]" />
+                          <Icon name="volume_up" className={denseTile ? 'text-[11px]' : 'text-[13px]'} />
                         </span>
                       )}
                     </div>
 
                     {slot.snapshot ? (
                       <>
-                        <ChannelLogo logo={slot.snapshot.logo ?? undefined} name={slot.snapshot.name} logoBgColor={logoBgColor} className="w-8 h-8 rounded-lg shrink-0" />
-                        <span className="mt-1 text-label-md leading-tight line-clamp-2 max-w-full px-1">
+                        <ChannelLogo
+                          logo={slot.snapshot.logo ?? undefined}
+                          name={slot.snapshot.name}
+                          logoBgColor={logoBgColor}
+                          className={`${denseTile ? 'w-6 h-6 rounded-md' : 'w-8 h-8 rounded-lg'} shrink-0`}
+                        />
+                        <span
+                          className={`${denseTile ? 'mt-0.5 text-[11px] line-clamp-1' : 'mt-1 text-label-md line-clamp-2'} leading-tight max-w-full px-1 font-medium`}
+                          title={sourceName ? `${slot.snapshot.name} (${sourceName})` : slot.snapshot.name}
+                        >
                           {slot.snapshot.name}
                         </span>
-                        <span className="text-[11px] text-on-surface-variant opacity-80">
-                          {slot.fit === 'cover' ? 'Fill' : 'Fit'}
-                        </span>
+                        {sourceName && (
+                          <span className={`${denseTile ? 'text-[10px]' : 'text-[11px]'} leading-tight text-on-surface-variant truncate max-w-full px-1`}>
+                            {sourceName}
+                          </span>
+                        )}
+                        {!denseTile && (
+                          <span className="text-[10px] text-on-surface-variant opacity-70">
+                            {slot.fit === 'cover' ? 'Fill' : 'Fit'}
+                          </span>
+                        )}
                       </>
                     ) : (
                       <>
-                        <Icon name="add_circle" className="text-[22px] text-primary" />
-                        <span className="mt-1 text-label-sm">
-                          {isSelected ? 'Pick a channel →' : `Tile ${idx + 1}`}
+                        <Icon name="add_circle" className={`${denseTile ? 'text-[18px]' : 'text-[22px]'} text-primary`} />
+                        <span className={`mt-0.5 ${denseTile ? 'text-[10px]' : 'text-label-sm'}`}>
+                          {isSelected ? 'Pick channel →' : `Tile ${idx + 1}`}
                         </span>
                       </>
                     )}
@@ -605,7 +624,12 @@ export default function MosaicEditorDialog({ open, editing, sources, onClose, on
           {/* Selected tile bar + custom grid actions */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-surface-container p-2.5">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-label-md-emph text-on-surface px-1">Tile {selectedIdx + 1}</span>
+              <span className="text-label-md-emph text-on-surface px-1">
+                Tile {selectedIdx + 1}
+                {selectedSlot?.snapshot && selectedSlot.sourceId && sourceNameById.get(selectedSlot.sourceId) && (
+                  <span className="font-normal text-on-surface-variant"> · {sourceNameById.get(selectedSlot.sourceId)}</span>
+                )}
+              </span>
               {selectedSlot?.snapshot && (
                 <>
                   <button
@@ -653,7 +677,7 @@ export default function MosaicEditorDialog({ open, editing, sources, onClose, on
                 <button
                   type="button"
                   onClick={handleAddCustomTile}
-                  disabled={slots.length >= 6}
+                  disabled={slots.length >= 9}
                   className="md-btn btn btn-xs btn-tonal"
                 >
                   <Icon name="add" className="text-[16px]" />

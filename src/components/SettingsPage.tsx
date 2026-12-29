@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useStore } from '../store';
-import { api, clearSessionToken, setSessionToken, triggerRefresh, triggerEpgRefresh, triggerChannelPoolRefresh, triggerSettingsRefresh, SyncFieldToggles as SyncFieldTogglesValue, MosaicPluginSettings, MosaicCompanionCheck, MosaicResolution, MosaicFps, MosaicHwAccel } from '../apiClient';
+import { api, clearSessionToken, setSessionToken, triggerRefresh, triggerEpgRefresh, triggerChannelPoolRefresh, triggerSettingsRefresh, usePlaylists, SyncFieldToggles as SyncFieldTogglesValue, MosaicPluginSettings, MosaicCompanionCheck, MosaicResolution, MosaicFps, MosaicHwAccel } from '../apiClient';
 import Switch from './Switch';
 import { COLOR_STYLES, previewColorStyle } from '../utils/materialTheme';
 import SegmentedButtons from './SegmentedButtons';
@@ -73,6 +73,7 @@ export default function SettingsPage() {
 
   // Channel sync defaults and optional plugins live in db.json (not localStorage like the
   // appearance settings), so they're the same on every device the app is opened from.
+  const { playlists } = usePlaylists();
   const [syncDefaults, setSyncDefaults] = useState<SyncFieldTogglesValue | null>(null);
   const [mosaicSettings, setMosaicSettings] = useState<MosaicPluginSettings | null>(null);
   const [mosaicStatus, setMosaicStatus] = useState<MosaicCompanionCheck | null>(null);
@@ -139,6 +140,16 @@ export default function SettingsPage() {
       { companionUrl: mosaicUrlDraft.trim(), companionSecret: mosaicSecretDraft.trim() },
       true
     );
+  };
+
+  const handleDefaultMosaicCategoryChange = async (playlistId: string, category: string) => {
+    try {
+      await api.updatePlaylist(playlistId, { defaultMosaicCategory: category || null });
+      triggerRefresh();
+    } catch (e) {
+      console.error(e);
+      notifyError(e, "Couldn't save the default mosaic category. Try again.");
+    }
   };
 
   const DOCKER_MOSAIC_SNIPPET = `  m3u4me-mosaic:
@@ -741,6 +752,39 @@ pm2 save`;
                     </div>
                   </div>
                 </SettingsRow>
+
+                {playlists.length > 0 && (
+                  <SettingsRow
+                    title="Default mosaic category per playlist"
+                    description="Pre-select an existing category whenever you add a mosaic to a playlist, so m3u4me doesn't default to creating a separate Mosaics category."
+                  >
+                    <div className="space-y-2">
+                      {playlists.map(pl => {
+                        const saved = pl.defaultMosaicCategory && pl.categories.includes(pl.defaultMosaicCategory)
+                          ? pl.defaultMosaicCategory
+                          : '';
+                        return (
+                          <div key={pl.id} className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-3">
+                            <span className="text-body-md text-on-surface sm:w-44 truncate shrink-0" title={pl.name}>
+                              {pl.name}
+                            </span>
+                            <select
+                              value={saved}
+                              onChange={e => handleDefaultMosaicCategoryChange(pl.id, e.target.value)}
+                              className="field bg-pane h-10 flex-1 max-md:text-base"
+                              aria-label={`Default mosaic category for ${pl.name}`}
+                            >
+                              <option value="">Use mosaic's own category</option>
+                              {pl.categories.map(cat => (
+                                <option key={cat} value={cat}>{cat}</option>
+                              ))}
+                            </select>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </SettingsRow>
+                )}
               </>
             )}
           </SettingsSection>

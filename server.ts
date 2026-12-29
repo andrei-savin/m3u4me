@@ -42,6 +42,9 @@ interface Playlist {
   // When the user last opened this playlist's sync log. Entries newer than this count as unread.
   // Absent on playlists that predate channel sync (treated as "never opened").
   syncLogReadAt?: number | null;
+  // Optional existing category in this playlist to pre-select whenever a stream mosaic is added.
+  // Absent or null means "use the mosaic's own default category".
+  defaultMosaicCategory?: string | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -2795,9 +2798,17 @@ async function startServer() {
       }
       req.body.categories = trimmed;
     }
+    if (typeof req.body.defaultMosaicCategory === "string") {
+      req.body.defaultMosaicCategory = req.body.defaultMosaicCategory.trim() || null;
+    }
     // Counts added by GET /api/playlists aren't stored; drop them if a caller echoes them back.
     const { channelCount: _total, pendingSyncCount: _pending, unreadSyncLogCount: _unread, ...updates } = req.body;
-    db.playlists[idx] = { ...db.playlists[idx], ...updates, updatedAt: Date.now() };
+    const merged: Playlist = { ...db.playlists[idx], ...updates, updatedAt: Date.now() };
+    // If the category list changed and the saved default mosaic category no longer exists, clear it.
+    if (merged.defaultMosaicCategory && !merged.categories.includes(merged.defaultMosaicCategory)) {
+      merged.defaultMosaicCategory = null;
+    }
+    db.playlists[idx] = merged;
     writeDb(db);
     res.json(db.playlists[idx]);
   });

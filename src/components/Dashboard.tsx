@@ -280,8 +280,9 @@ export default function Dashboard({ activeView }: { activeView: 'playlists' | 'c
     if (next !== current) setActiveEpgSourceId(next);
   }, [epgSources, epgLoading, epgSourcesError, setActiveEpgSourceId]);
   const activePlaylist = playlists.find(p => p.id === activePlaylistId);
-  const isMosaicsSelected = mosaicPlugin.enabled && activeChannelPoolSourceId === MOSAICS_SOURCE_ID;
-  const activePoolSource = isMosaicsSelected ? undefined : channelPoolSources.find(s => s.id === activeChannelPoolSourceId);
+  const isMosaicsId = activeChannelPoolSourceId === MOSAICS_SOURCE_ID;
+  const isMosaicsSelected = mosaicPlugin.enabled && isMosaicsId;
+  const activePoolSource = isMosaicsId ? undefined : channelPoolSources.find(s => s.id === activeChannelPoolSourceId);
   const activeEpgSource = epgSources.find(s => s.id === activeEpgSourceId);
   const [isCreating, setIsCreating] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
@@ -851,6 +852,11 @@ export default function Dashboard({ activeView }: { activeView: 'playlists' | 'c
                       onRefresh={mosaicPlugin.refetch}
                     />
                   </Suspense>
+                ) : isMosaicsId ? (
+                  // Remembered selection is Mosaics while /api/settings is still loading (or right
+                  // before the fallback effect switches away after disabling the plugin). Never
+                  // pass the reserved __mosaics__ id to ChannelPoolViewer, or it 404s with "Not found".
+                  <div className="flex-1" />
                 ) : activeChannelPoolSourceId ? (
                   <ChannelPoolViewer
                     sourceId={activeChannelPoolSourceId}
@@ -872,7 +878,7 @@ export default function Dashboard({ activeView }: { activeView: 'playlists' | 'c
                   />
                 )}
               </div>
-              {!isMosaicsSelected && <ChannelPoolUpdateLog />}
+              {!isMosaicsId && <ChannelPoolUpdateLog />}
             </div>
           ) : (
             activeEpgSourceId ? (

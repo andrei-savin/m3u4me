@@ -61,6 +61,7 @@ export interface Playlist {
   shortId: number;
   lastDownloadedAt: number | null;
   syncLogReadAt?: number | null;
+  defaultMosaicCategory?: string | null;
   createdAt: number;
   updatedAt: number;
   /** Response-only (GET /api/playlists): every channel in the playlist, hidden ones included. */
@@ -142,6 +143,7 @@ export type MosaicLayoutId =
   | '1+3-right'
   | '1+3-bottom'
   | '3x2'
+  | '3x3'
   | 'custom';
 
 export type MosaicAudioMode = 'slot' | 'tracks' | 'mix' | 'mute';
