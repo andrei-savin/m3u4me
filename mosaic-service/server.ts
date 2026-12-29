@@ -331,7 +331,7 @@ function buildFfmpegArgs(
       args.push("-f", "lavfi", "-i", `color=c=${bg}:s=${tile.w}x${tile.h}:r=${spec.fps}`);
       continue;
     }
-    args.push("-thread_queue_size", "1024");
+    args.push("-thread_queue_size", "4096");
     if (/^https?:\/\//i.test(tile.url)) {
       args.push("-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5", "-rw_timeout", "10000000");
       if (tile.httpUserAgent) {
@@ -436,7 +436,7 @@ function buildFfmpegArgs(
       audioMapArgs.push("-map", `${liveIndices[0]}:a:0?`);
     } else {
       const aInputs = liveIndices.map(i => `[${i}:a:0]`).join("");
-      filters.push(`${aInputs}amix=inputs=${liveIndices.length}:duration=longest:dropout_transition=2:normalize=0[aout]`);
+      filters.push(`${aInputs}amix=inputs=${liveIndices.length}:duration=longest:dropout_transition=2:normalize=0,asetpts=PTS-STARTPTS,aresample=async=1:first_pts=0[aout]`);
       audioMapArgs.push("-map", "[aout]");
     }
     hasAudio = true;
@@ -445,6 +445,12 @@ function buildFfmpegArgs(
   args.push("-filter_complex", filters.join(";"));
   args.push("-map", `[${composedLabel}]`);
   args.push(...audioMapArgs);
+  // Align mapped audio tracks to video's 0-based PTS clock (otherwise raw DVB PTS timestamps
+  // hours ahead of video stall FFmpeg's muxer interleaver and back-pressure HD input sockets).
+  const usesAudioFilterComplex = spec.audioMode === "mix" && liveIndices.length > 1;
+  if (hasAudio && !usesAudioFilterComplex) {
+    args.push("-filter:a", "asetpts=PTS-STARTPTS,aresample=async=1:first_pts=0");
+  }
   args.push("-sn", "-dn");
 
   // Video encoder flags tuned for low latency and low CPU usage.
@@ -484,6 +490,7 @@ function buildFfmpegArgs(
   }
 
   args.push(
+    "-max_interleave_delta", "0",
     "-f", "mpegts",
     "-mpegts_flags", "+resend_headers",
     "-muxdelay", "0",
@@ -598,8 +605,33 @@ class MosaicStreamSession {
       }
     }, startupTimeoutMs);
 
+    let logWindowStart = Date.now();
+    let loggedInWindow = 0;
+    let suppressedInWindow = 0;
     proc.stderr?.on("data", (chunk: Buffer) => {
-      this.stderrTail = (this.stderrTail + chunk.toString("utf-8")).slice(-2000);
+      const text = chunk.toString("utf-8");
+      this.stderrTail = (this.stderrTail + text).slice(-2000);
+      // Surface live FFmpeg warnings (rate-limited) so upstream drops, queue stalls, or
+      // reconnects show up in pm2/docker/journalctl logs without flooding disk.
+      const now = Date.now();
+      if (now - logWindowStart >= 10_000) {
+        if (suppressedInWindow > 0) {
+          console.warn(`[mosaic:${this.mosaicId}] (${suppressedInWindow} more FFmpeg warning lines suppressed in last 10s)`);
+        }
+        logWindowStart = now;
+        loggedInWindow = 0;
+        suppressedInWindow = 0;
+      }
+      for (const rawLine of text.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        if (loggedInWindow < 8) {
+          console.warn(`[mosaic:${this.mosaicId}:ffmpeg] ${line}`);
+          loggedInWindow++;
+        } else {
+          suppressedInWindow++;
+        }
+      }
     });
 
     proc.stdout?.on("data", (chunk: Buffer) => {
