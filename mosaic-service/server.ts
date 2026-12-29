@@ -18,6 +18,7 @@ import crypto from "node:crypto";
 const DEFAULT_PORT = 8085;
 const FALLBACK_PORT_END = 8099;
 const STARTUP_TIMEOUT_MS = 20_000;
+const MAX_TOTAL_STARTUP_MS = 45_000;
 const PROBE_TIMEOUT_MS = 3_000;
 const MAX_RING_BUFFER_BYTES = 1_500_000; // ~1.5 MB (~3-5 s of 720p TS) for fast late-joiner lock
 const MAX_CLIENT_BUFFER_BYTES = 4 * 1024 * 1024; // drop stalled clients before RAM grows
@@ -254,6 +255,42 @@ async function detectOfflineSlots(tiles: ResolvedTileSpec[]): Promise<Set<number
   const onlineCount = results.filter(r => r.ok).length;
   if (onlineCount === 0) return new Set();
   return new Set(results.filter(r => !r.ok).map(r => r.idx));
+}
+
+/**
+ * Extracts which tile FFmpeg failed to open from its stderr (e.g. a Tvheadend 503 when
+ * simultaneous tuners run out, or a provider connection cap hit mid-open). Supports both
+ * FFmpeg 6+ ("Error opening input file <url>.") and older ("<url>: Server returned ...").
+ */
+function findFailedInputSlot(stderr: string, tiles: ResolvedTileSpec[], alreadyOffline: Set<number>): number | null {
+  if (!stderr) return null;
+
+  // 1. FFmpeg 6+: "Error opening input file <url>."
+  const openMatches = [...stderr.matchAll(/Error opening input file\s+(.+?)\.?\s*$/gm)];
+  for (let mIdx = openMatches.length - 1; mIdx >= 0; mIdx--) {
+    const rawUrl = openMatches[mIdx][1].trim();
+    // Walk backwards so if the same URL is used twice, we drop the later slot that hit the cap.
+    for (let i = tiles.length - 1; i >= 0; i--) {
+      if (alreadyOffline.has(i)) continue;
+      if (tiles[i].url === rawUrl || tiles[i].url === rawUrl.replace(/\.$/, "")) {
+        return i;
+      }
+    }
+  }
+
+  // 2. FFmpeg 4/5 fallback: "<url>: <error>" on any line
+  const lines = stderr.split("\n").reverse();
+  for (const line of lines) {
+    if (!/(Server returned|Connection|timed out|Invalid data|No such file|Input\/output error|HTTP error|Failed to open|Immediate exit)/i.test(line)) {
+      continue;
+    }
+    for (let i = tiles.length - 1; i >= 0; i--) {
+      if (alreadyOffline.has(i)) continue;
+      if (line.includes(tiles[i].url)) return i;
+    }
+  }
+
+  return null;
 }
 
 function buildFfmpegArgs(
@@ -541,6 +578,24 @@ class MosaicStreamSession {
       this.proc = null;
       if (this.startupTimer) { clearTimeout(this.startupTimer); this.startupTimer = null; }
       if (this.stopped) return;
+
+      // If a single input failed to open (e.g. Tvheadend ran out of tuners with 503, or a
+      // provider hit its concurrent connection limit), swap that tile to a dark placeholder
+      // and retry with the remaining live tiles instead of killing the whole mosaic.
+      if (!this.receivedBytes && Date.now() - this.startedAt < MAX_TOTAL_STARTUP_MS) {
+        const failedSlot = findFailedInputSlot(this.stderrTail, this.spec.tiles, offline);
+        if (failedSlot !== null && offline.size + 1 < this.spec.tiles.length) {
+          const nextOffline = new Set(offline);
+          nextOffline.add(failedSlot);
+          this.offlineSlots = [...nextOffline].sort((a, b) => a - b);
+          const tileName = this.spec.tiles[failedSlot]?.name || `Tile ${failedSlot + 1}`;
+          console.warn(
+            `[mosaic:${this.mosaicId}] Tile ${failedSlot + 1} ("${tileName}") failed to open — substituting dark placeholder and retrying (${this.spec.tiles.length - nextOffline.size}/${this.spec.tiles.length} live).`
+          );
+          this.spawnFfmpeg(encoder, nextOffline);
+          return;
+        }
+      }
 
       // If a hardware encoder failed before producing a single video frame, retry once with CPU.
       if (!this.receivedBytes && encoder !== "software" && !this.triedSoftwareFallback) {

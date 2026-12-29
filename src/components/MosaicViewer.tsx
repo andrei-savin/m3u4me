@@ -458,6 +458,15 @@ export default function MosaicViewer({
                           {mosaic.missingSlots.length} source channel{mosaic.missingSlots.length === 1 ? '' : 's'} no longer in source (using saved link).
                         </p>
                       )}
+
+                      {runtime && runtime.offlineSlots.length > 0 && (
+                        <p className="text-body-sm text-warning flex items-center gap-1">
+                          <Icon name="videocam_off" className="text-[16px] shrink-0" />
+                          {runtime.offlineSlots.length === 1
+                            ? `Tile ${runtime.offlineSlots[0] + 1} couldn't open — showing dark placeholder.`
+                            : `Tiles ${runtime.offlineSlots.map(i => i + 1).join(', ')} couldn't open — showing dark placeholders.`}
+                        </p>
+                      )}
                     </div>
                   </div>
 
