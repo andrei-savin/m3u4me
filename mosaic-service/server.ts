@@ -19,11 +19,15 @@ const DEFAULT_PORT = 8085;
 const FALLBACK_PORT_END = 8099;
 const STARTUP_TIMEOUT_MS = 20_000;
 const MAX_TOTAL_STARTUP_MS = 65_000;
-const PROBE_TIMEOUT_MS = 3_000;
+const RELAY_CONNECT_TIMEOUT_MS = 5_000;
+const RELAY_PRE_CONNECT_BYTES = 512 * 1024;   // keep latest ~0.5 s while FFmpeg opens other inputs
+const RELAY_MAX_QUEUE_BYTES = 8 * 1024 * 1024; // absorb up to ~8 s of HD bursts without back-pressuring upstream
 const MAX_RING_BUFFER_BYTES = 1_500_000; // ~1.5 MB (~3-5 s of 720p TS) for fast late-joiner lock
 const MAX_CLIENT_BUFFER_BYTES = 4 * 1024 * 1024; // drop stalled clients before RAM grows
 const TS_PACKET_SIZE = 188;
 const TS_SYNC_BYTE = 0x47;
+
+let activeBoundPort = DEFAULT_PORT;
 
 const EXPLICIT_PORT = process.env.MOSAIC_PORT || process.env.PORT || "";
 const BIND_HOST = process.env.MOSAIC_HOST || "127.0.0.1";
@@ -212,59 +216,242 @@ function resolveEncoder(pref: HwAccelPreference, caps: Capabilities): HwEncoder 
 }
 
 /**
- * Quick non-blocking reachability check so a single dead channel doesn't stall the whole
- * mosaic. Only marks a tile offline when SOME tiles are reachable and this one clearly
- * failed (connection refused, DNS error, timeout, 404/410/5xx). If every tile fails the
- * probe (e.g. a provider that blocks HEAD/short GETs), returns an empty set so FFmpeg still
- * attempts all of them normally.
+ * Parallel draining HTTP(S) -> loopback MPEG-TS relay.
+ *
+ * Why this exists: FFmpeg opens `-i` inputs sequentially (one by one). With 4-9 live HD
+ * Tvheadend/IPTV streams, input #0 sits unread for 4-12 seconds while inputs #1..#8 open,
+ * leaving input #0 permanently lagged behind live and overflowing Tvheadend's / Nginx's HTTP
+ * buffer (causing PES packet size mismatch / macroblocking on HD channels even at low CPU).
+ *
+ * Opening all continuous HTTP(S) streams in parallel here drains every upstream socket at
+ * full wire speed with zero backpressure, keeps each tile synced near the live edge before
+ * FFmpeg attaches, moves TLS out of FFmpeg, and catches simultaneous tuner limits (503) in
+ * ~2 seconds before FFmpeg even spawns. HLS (.m3u8) streams bypass the relay so FFmpeg's own
+ * HLS demuxer handles playlists and segments natively.
  */
-async function detectOfflineSlots(tiles: ResolvedTileSpec[]): Promise<Set<number>> {
-  const results = await Promise.all(
-    tiles.map(async (tile, idx) => {
-      if (!/^https?:\/\//i.test(tile.url)) return { idx, ok: true };
-      const headers: Record<string, string> = {};
-      if (tile.httpReferrer) headers["Referer"] = sanitizeHeaderValue(tile.httpReferrer);
-      if (tile.httpUserAgent) headers["User-Agent"] = sanitizeHeaderValue(tile.httpUserAgent);
+class UpstreamRelay {
+  readonly tile: ResolvedTileSpec;
+  readonly slotIndex: number;
+  readonly mosaicId: string;
+  private controller: AbortController | null = null;
+  private consumer: http.ServerResponse | null = null;
+  private closed = false;
+  private flushing = false;
+  private queue: Buffer[] = [];
+  private queuedBytes = 0;
+  private remainder: Buffer = Buffer.alloc(0);
+  private draining = false;
+  private overflowLoggedAt = 0;
 
-      const tryFetch = async (method: "HEAD" | "GET") => {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
-        try {
-          const r = await fetch(tile.url, { method, headers, signal: controller.signal });
-          clearTimeout(timer);
-          if (method === "GET") controller.abort();
-          // 405/403 on HEAD is common on IPTV servers; let GET decide.
-          if (method === "HEAD" && (r.status === 405 || r.status === 403 || r.status === 400)) return null;
-          return r.status < 400;
-        } catch {
-          clearTimeout(timer);
-          return false;
-        }
-      };
+  constructor(mosaicId: string, slotIndex: number, tile: ResolvedTileSpec) {
+    this.mosaicId = mosaicId;
+    this.slotIndex = slotIndex;
+    this.tile = tile;
+  }
 
-      const head = await tryFetch("HEAD");
-      if (head === true) return { idx, ok: true };
-      if (head === false) {
-        const get = await tryFetch("GET");
-        return { idx, ok: Boolean(get) };
+  private buildHeaders(): Record<string, string> {
+    const headers: Record<string, string> = {};
+    if (this.tile.httpReferrer) headers["Referer"] = sanitizeHeaderValue(this.tile.httpReferrer);
+    if (this.tile.httpUserAgent) headers["User-Agent"] = sanitizeHeaderValue(this.tile.httpUserAgent);
+    return headers;
+  }
+
+  async open(): Promise<"relay" | "direct" | "offline"> {
+    if (!/^https?:\/\//i.test(this.tile.url)) return "direct";
+    if (/\.m3u8(\?|$)/i.test(this.tile.url)) return "direct";
+
+    const controller = new AbortController();
+    this.controller = controller;
+    const timer = setTimeout(() => controller.abort(), RELAY_CONNECT_TIMEOUT_MS);
+    try {
+      const res = await fetch(this.tile.url, { headers: this.buildHeaders(), signal: controller.signal });
+      clearTimeout(timer);
+      if (this.closed) {
+        controller.abort();
+        return "offline";
       }
-      const get = await tryFetch("GET");
-      return { idx, ok: Boolean(get) };
-    })
-  );
+      if (!res.ok || !res.body) {
+        controller.abort();
+        console.warn(`[mosaic:${this.mosaicId}] Relay open failed for tile ${this.slotIndex + 1} ("${this.tile.name}"): HTTP ${res.status}`);
+        return "offline";
+      }
+      const ctype = (res.headers.get("content-type") || "").toLowerCase();
+      if (ctype.includes("mpegurl") || ctype.includes("m3u") || ctype.includes("text/html") || ctype.includes("text/plain")) {
+        controller.abort();
+        return "direct";
+      }
+      // Keep this exact live HTTP stream open and start draining immediately in parallel.
+      this.pumpLoop(res.body.getReader()).catch(() => {});
+      return "relay";
+    } catch (err) {
+      clearTimeout(timer);
+      const cause = (err as { cause?: { code?: string; message?: string } })?.cause;
+      const reason = cause?.code || cause?.message || (err as Error).message || "connection error";
+      console.warn(`[mosaic:${this.mosaicId}] Relay open failed for tile ${this.slotIndex + 1} ("${this.tile.name}"): ${reason}`);
+      return "offline";
+    }
+  }
 
-  const onlineCount = results.filter(r => r.ok).length;
-  if (onlineCount === 0) return new Set();
-  return new Set(results.filter(r => !r.ok).map(r => r.idx));
+  private alignTs(raw: Buffer): Buffer | null {
+    const combined = this.remainder.length > 0 ? Buffer.concat([this.remainder, raw]) : raw;
+    let offset = 0;
+    while (offset < combined.length && combined[offset] !== TS_SYNC_BYTE) {
+      offset++;
+    }
+    const usableLen = Math.floor((combined.length - offset) / TS_PACKET_SIZE) * TS_PACKET_SIZE;
+    if (usableLen <= 0) {
+      // If upstream isn't MPEG-TS at all (e.g. Matroska/FLV), pass through raw once > 4 KB without sync.
+      if (combined.length > 4096) {
+        this.remainder = Buffer.alloc(0);
+        return combined;
+      }
+      this.remainder = combined.subarray(offset);
+      return null;
+    }
+    this.remainder = combined.subarray(offset + usableLen);
+    return combined.subarray(offset, offset + usableLen);
+  }
+
+  private enqueue(raw: Buffer) {
+    const aligned = this.alignTs(raw);
+    if (!aligned || aligned.length === 0) return;
+
+    this.queue.push(aligned);
+    this.queuedBytes += aligned.length;
+
+    const limit = this.consumer ? RELAY_MAX_QUEUE_BYTES : RELAY_PRE_CONNECT_BYTES;
+    if (this.queuedBytes > limit) {
+      while (this.queuedBytes > limit && this.queue.length > 1) {
+        const dropped = this.queue.shift()!;
+        this.queuedBytes -= dropped.length;
+      }
+      if (this.consumer && Date.now() - this.overflowLoggedAt > 10_000) {
+        this.overflowLoggedAt = Date.now();
+        console.warn(`[mosaic:${this.mosaicId}] Relay buffer cap reached on tile ${this.slotIndex + 1} ("${this.tile.name}") — FFmpeg is reading slower than live.`);
+      }
+    }
+
+    this.flush();
+  }
+
+  private flush() {
+    if (this.flushing || this.draining || !this.consumer || this.consumer.destroyed) return;
+    this.flushing = true;
+    try {
+      while (this.queue.length > 0 && this.consumer && !this.consumer.destroyed) {
+        const chunk = this.queue.shift()!;
+        this.queuedBytes -= chunk.length;
+        const ok = this.consumer.write(chunk);
+        if (!ok) {
+          this.draining = true;
+          this.consumer.once("drain", () => {
+            this.draining = false;
+            this.flush();
+          });
+          break;
+        }
+      }
+    } finally {
+      this.flushing = false;
+    }
+  }
+
+  private async pumpLoop(initialReader: ReadableStreamDefaultReader<Uint8Array>) {
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = initialReader;
+    while (!this.closed) {
+      if (reader) {
+        try {
+          while (!this.closed) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value && value.length > 0) this.enqueue(Buffer.from(value));
+          }
+        } catch {
+          // Upstream disconnected; fall through to reconnect below unless closed.
+        }
+        try { reader.releaseLock(); } catch { /* ignore */ }
+        reader = null;
+      }
+      if (this.closed) break;
+
+      // Brief pause before reconnecting an unexpectedly closed upstream stream.
+      await new Promise(r => setTimeout(r, 1000));
+      if (this.closed) break;
+      this.remainder = Buffer.alloc(0);
+
+      const controller = new AbortController();
+      this.controller = controller;
+      const timer = setTimeout(() => controller.abort(), RELAY_CONNECT_TIMEOUT_MS);
+      try {
+        const res = await fetch(this.tile.url, { headers: this.buildHeaders(), signal: controller.signal });
+        clearTimeout(timer);
+        if (res.ok && res.body && !this.closed) {
+          reader = res.body.getReader();
+        } else {
+          controller.abort();
+        }
+      } catch {
+        clearTimeout(timer);
+      }
+    }
+  }
+
+  attach(req: http.IncomingMessage, res: http.ServerResponse) {
+    if (this.closed) {
+      res.writeHead(410);
+      res.end();
+      return;
+    }
+    if (this.consumer && !this.consumer.destroyed) {
+      try { this.consumer.end(); } catch { /* ignore */ }
+    }
+    this.consumer = res;
+    this.draining = false;
+    res.writeHead(200, {
+      "Content-Type": "video/mp2t",
+      "Cache-Control": "no-store",
+      "Connection": "keep-alive",
+    });
+    const detach = () => {
+      if (this.consumer === res) {
+        this.consumer = null;
+        this.draining = false;
+      }
+    };
+    req.once("close", detach);
+    res.once("close", detach);
+    res.once("error", detach);
+    this.flush();
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    try { this.controller?.abort(); } catch { /* ignore */ }
+    this.controller = null;
+    if (this.consumer && !this.consumer.destroyed) {
+      try { this.consumer.end(); } catch { /* ignore */ }
+    }
+    this.consumer = null;
+    this.queue = [];
+    this.queuedBytes = 0;
+    this.remainder = Buffer.alloc(0);
+  }
 }
+
+const activeRelays = new Map<string, UpstreamRelay>();
 
 /**
  * Extracts which tile FFmpeg failed to open from its stderr (e.g. a Tvheadend 503 when
  * simultaneous tuners run out, or a provider connection cap hit mid-open). Supports both
  * FFmpeg 6+ ("Error opening input file <url>.") and older ("<url>: Server returned ...").
  */
-function findFailedInputSlot(stderr: string, tiles: ResolvedTileSpec[], alreadyOffline: Set<number>): number | null {
+function findFailedInputSlot(stderr: string, tiles: ResolvedTileSpec[], inputUrls: string[], alreadyOffline: Set<number>): number | null {
   if (!stderr) return null;
+
+  const matchesSlot = (i: number, text: string) =>
+    tiles[i].url === text || tiles[i].url === text.replace(/\.$/, "") ||
+    inputUrls[i] === text || inputUrls[i] === text.replace(/\.$/, "");
 
   // 1. FFmpeg 6+: "Error opening input file <url>."
   const openMatches = [...stderr.matchAll(/Error opening input file\s+(.+?)\.?\s*$/gm)];
@@ -273,9 +460,7 @@ function findFailedInputSlot(stderr: string, tiles: ResolvedTileSpec[], alreadyO
     // Walk backwards so if the same URL is used twice, we drop the later slot that hit the cap.
     for (let i = tiles.length - 1; i >= 0; i--) {
       if (alreadyOffline.has(i)) continue;
-      if (tiles[i].url === rawUrl || tiles[i].url === rawUrl.replace(/\.$/, "")) {
-        return i;
-      }
+      if (matchesSlot(i, rawUrl)) return i;
     }
   }
 
@@ -287,7 +472,7 @@ function findFailedInputSlot(stderr: string, tiles: ResolvedTileSpec[], alreadyO
     }
     for (let i = tiles.length - 1; i >= 0; i--) {
       if (alreadyOffline.has(i)) continue;
-      if (line.includes(tiles[i].url)) return i;
+      if (line.includes(tiles[i].url) || line.includes(inputUrls[i])) return i;
     }
   }
 
@@ -298,7 +483,9 @@ function buildFfmpegArgs(
   spec: StreamRequestSpec,
   encoder: HwEncoder | "software",
   caps: Capabilities,
-  offlineSlots: Set<number>
+  offlineSlots: Set<number>,
+  inputUrls: string[],
+  relayedSlots: Set<number>
 ): string[] {
   const filterThreads = String(Math.max(1, Math.min(caps.cpuCount, 4)));
   const args: string[] = [
@@ -331,8 +518,10 @@ function buildFfmpegArgs(
       args.push("-f", "lavfi", "-i", `color=c=${bg}:s=${tile.w}x${tile.h}:r=${spec.fps}`);
       continue;
     }
+    const inputUrl = inputUrls[i] || tile.url;
+    const isRelayed = relayedSlots.has(i);
     args.push("-thread_queue_size", "4096");
-    if (/^https?:\/\//i.test(tile.url)) {
+    if (!isRelayed && /^https?:\/\//i.test(inputUrl)) {
       args.push("-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5", "-rw_timeout", "10000000");
       if (tile.httpUserAgent) {
         args.push("-user_agent", sanitizeHeaderValue(tile.httpUserAgent));
@@ -346,10 +535,10 @@ function buildFfmpegArgs(
     }
     args.push(
       "-fflags", "+genpts",
-      "-analyzeduration", "1500000",
-      "-probesize", "1500000",
+      "-analyzeduration", isRelayed ? "800000" : "1500000",
+      "-probesize", isRelayed ? "1000000" : "1500000",
       "-threads", "1",
-      "-i", tile.url
+      "-i", inputUrl
     );
   }
 
@@ -514,6 +703,10 @@ class MosaicStreamSession {
 
   private readonly viewers = new Set<http.ServerResponse>();
   private readonly onClosed: (mosaicId: string) => void;
+  private readonly relayToken = crypto.randomBytes(12).toString("hex");
+  private readonly relays = new Map<number, UpstreamRelay>();
+  private inputUrls: string[] = [];
+  private relayedSlots = new Set<number>();
   private proc: ChildProcess | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private startupTimer: ReturnType<typeof setTimeout> | null = null;
@@ -555,8 +748,40 @@ class MosaicStreamSession {
     if (!caps.ffmpegAvailable) {
       throw new Error("FFmpeg is not installed where m3u4me-mosaic is running.");
     }
-    const offline = await detectOfflineSlots(this.spec.tiles);
-    if (this.stopped) return;
+
+    // Open all continuous HTTP(S) inputs in parallel via UpstreamRelay so Tvheadend/IPTV
+    // sockets drain at wire speed immediately and simultaneous tuner limits (503) are caught
+    // up front in ~2 s instead of stalling FFmpeg.
+    const candidates = this.spec.tiles.map((tile, idx) => new UpstreamRelay(this.mosaicId, idx, tile));
+    const outcomes = await Promise.all(candidates.map(r => r.open()));
+    if (this.stopped) {
+      for (const r of candidates) r.close();
+      return;
+    }
+
+    const anyReachable = outcomes.some(o => o !== "offline");
+    const offline = new Set<number>();
+    this.inputUrls = this.spec.tiles.map(t => t.url);
+    this.relayedSlots = new Set<number>();
+
+    const relayHost = BIND_HOST === "0.0.0.0" || BIND_HOST === "::" ? "127.0.0.1" : BIND_HOST;
+    for (let i = 0; i < candidates.length; i++) {
+      const outcome = outcomes[i];
+      if (outcome === "relay") {
+        const key = `${this.relayToken}/${i}`;
+        this.relays.set(i, candidates[i]);
+        activeRelays.set(key, candidates[i]);
+        this.relayedSlots.add(i);
+        this.inputUrls[i] = `http://${relayHost}:${activeBoundPort}/_relay/${key}`;
+      } else {
+        candidates[i].close();
+        if (outcome === "offline" && anyReachable) {
+          offline.add(i);
+          console.warn(`[mosaic:${this.mosaicId}] Tile ${i + 1} ("${this.spec.tiles[i].name}") unavailable on open — using dark placeholder.`);
+        }
+      }
+    }
+
     this.offlineSlots = [...offline].sort((a, b) => a - b);
     this.spawnFfmpeg(this.encoder, offline);
   }
@@ -567,7 +792,7 @@ class MosaicStreamSession {
     this.receivedBytes = false;
     this.stderrTail = "";
     const caps = getCapabilities();
-    const args = buildFfmpegArgs(this.spec, encoder, caps, offline);
+    const args = buildFfmpegArgs(this.spec, encoder, caps, offline, this.inputUrls, this.relayedSlots);
 
     console.log(`[mosaic:${this.mosaicId}] Starting "${this.spec.name}" (${this.spec.width}x${this.spec.height}@${this.spec.fps}fps, ${encoder}, ${this.spec.tiles.length} tiles${this.offlineSlots.length ? `, ${this.offlineSlots.length} offline` : ""})`);
 
@@ -660,11 +885,18 @@ class MosaicStreamSession {
       // provider hit its concurrent connection limit), swap that tile to a dark placeholder
       // and retry with the remaining live tiles instead of killing the whole mosaic.
       if (!this.receivedBytes && Date.now() - this.startedAt < MAX_TOTAL_STARTUP_MS) {
-        const failedSlot = findFailedInputSlot(this.stderrTail, this.spec.tiles, offline);
+        const failedSlot = findFailedInputSlot(this.stderrTail, this.spec.tiles, this.inputUrls, offline);
         if (failedSlot !== null && offline.size + 1 < this.spec.tiles.length) {
           const nextOffline = new Set(offline);
           nextOffline.add(failedSlot);
           this.offlineSlots = [...nextOffline].sort((a, b) => a - b);
+          const relay = this.relays.get(failedSlot);
+          if (relay) {
+            relay.close();
+            this.relays.delete(failedSlot);
+            activeRelays.delete(`${this.relayToken}/${failedSlot}`);
+            this.relayedSlots.delete(failedSlot);
+          }
           const tileName = this.spec.tiles[failedSlot]?.name || `Tile ${failedSlot + 1}`;
           console.warn(
             `[mosaic:${this.mosaicId}] Tile ${failedSlot + 1} ("${tileName}") failed to open — substituting dark placeholder and retrying (${this.spec.tiles.length - nextOffline.size}/${this.spec.tiles.length} live).`
@@ -789,6 +1021,13 @@ class MosaicStreamSession {
     this.ringChunks = [];
     this.ringBytes = 0;
 
+    for (const [slotIdx, relay] of this.relays.entries()) {
+      relay.close();
+      activeRelays.delete(`${this.relayToken}/${slotIdx}`);
+    }
+    this.relays.clear();
+    this.relayedSlots.clear();
+
     const proc = this.proc;
     this.proc = null;
     if (proc && !proc.killed) {
@@ -904,6 +1143,18 @@ function authorized(req: http.IncomingMessage): boolean {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || "/", "http://localhost");
   const pathname = url.pathname;
+
+  // Internal loopback-only relay endpoint consumed solely by our own FFmpeg child processes.
+  const relayMatch = pathname.match(/^\/_relay\/([a-f0-9]+\/\d+)$/);
+  if (req.method === "GET" && relayMatch) {
+    const remote = req.socket.remoteAddress || "";
+    const isLocal = remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1"
+      || remote === BIND_HOST || remote === `::ffff:${BIND_HOST}`;
+    const relay = isLocal ? activeRelays.get(relayMatch[1]) : undefined;
+    if (!relay) return sendJson(res, 404, { error: "Not found" });
+    relay.attach(req, res);
+    return;
+  }
 
   // /health is always open so m3u4me can identify the companion (and notice if a secret is required).
   if (req.method === "GET" && pathname === "/health") {
@@ -1065,6 +1316,7 @@ async function startCompanion() {
     boundPort = port;
   }
 
+  activeBoundPort = boundPort;
   writeEndpointFile(boundPort);
   const caps = getCapabilities();
   const portNote = !EXPLICIT_PORT && boundPort !== DEFAULT_PORT ? ` (port ${DEFAULT_PORT} was already in use)` : "";
