@@ -148,7 +148,7 @@ export type MosaicLayoutId =
 
 export type MosaicAudioMode = 'slot' | 'tracks' | 'mix' | 'mute';
 export type MosaicResolution = '540p' | '720p' | '1080p';
-export type MosaicFps = 20 | 25 | 30;
+export type MosaicFps = 15 | 20 | 25 | 30;
 export type MosaicHwEncoder = 'vaapi' | 'nvenc' | 'videotoolbox' | 'v4l2m2m';
 export type MosaicHwAccel = 'auto' | 'none' | MosaicHwEncoder;
 
@@ -159,6 +159,7 @@ export interface MosaicPluginSettings {
   resolution: MosaicResolution;
   fps: MosaicFps;
   hwAccel: MosaicHwAccel;
+  lowCpuMode: boolean;
   maxConcurrentStreams: number;
   idleTimeoutSeconds: number;
 }

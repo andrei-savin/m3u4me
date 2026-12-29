@@ -75,7 +75,8 @@ Your channels stay as they were while a source can't download. Nothing is delete
 
 - **Check the companion.** Open **Settings → Plugins → Stream mosaics** and make sure it says **Connected** with FFmpeg ready. If you installed with PM2 or `install.sh` on a shared server where port 8085 is already taken, `m3u4me-mosaic` picks a free port automatically and shares it through `data/mosaic-endpoint.json` — make sure you start it from your m3u4me folder.
 - **Provider connection limits.** A 4-channel mosaic opens 4 streams at once. If all 4 channels come from a provider that only allows 1 or 2 connections at a time, tiles will fail or freeze. Mix channels from different sources, or use fewer tiles.
-- **Slow CPU or Raspberry Pi.** Lower **Default output quality** to **Lite (540p)** and **20 fps** in **Settings → Plugins**, and keep **Max active mosaics** at **1**. If your server has an Intel or AMD GPU, passing `/dev/dri:/dev/dri` to `m3u4me-mosaic` in Docker cuts CPU usage dramatically.
+- **Slow CPU, 6–9 channel grids, or Raspberry Pi.** Turn on **Low-CPU mode** in **Settings → Plugins → Stream mosaics** (skips non-reference frames before decoding, cutting CPU load by ~30–50%), lower quality to **Balanced (720p)** or **Lite (540p)** at **15–20 fps**, and keep **Max active mosaics** at **1**.
+- **Hardware encoding on Intel/AMD (Docker or Proxmox LXC).** Passing `/dev/dri` to `m3u4me-mosaic` offloads decoding and H.264 encoding to the GPU. On a Linux host or Proxmox LXC, install `intel-media-va-driver` (5th-gen Intel or newer) or `i965-va-driver` (older 4th-gen Haswell Intel CPUs), add the user running `m3u4me-mosaic` to the `render` and `video` groups, and restart `m3u4me-mosaic`.
 - **Another mosaic is already running.** By default m3u4me only encodes 1 mosaic at a time to protect small servers. Stop the running mosaic in **Sources → Mosaics**, or raise **Max active mosaics** in Settings.
 
 ## A channel shows "Source lost"

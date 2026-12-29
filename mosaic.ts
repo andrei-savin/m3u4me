@@ -30,7 +30,7 @@ export type MosaicLayoutId =
 
 export type MosaicAudioMode = "slot" | "tracks" | "mix" | "mute";
 export type MosaicResolution = "540p" | "720p" | "1080p";
-export type MosaicFps = 20 | 25 | 30;
+export type MosaicFps = 15 | 20 | 25 | 30;
 export type MosaicHwEncoder = "vaapi" | "nvenc" | "videotoolbox" | "v4l2m2m";
 export type MosaicHwAccel = "auto" | "none" | MosaicHwEncoder;
 
@@ -43,6 +43,8 @@ export interface MosaicPluginSettings {
   resolution: MosaicResolution;
   fps: MosaicFps;
   hwAccel: MosaicHwAccel;
+  /** Skips non-reference B-frames before decoding and uses baseline H.264 to slash CPU load on weak hosts. */
+  lowCpuMode: boolean;
   maxConcurrentStreams: number;
   idleTimeoutSeconds: number;
 }
@@ -130,6 +132,7 @@ export const DEFAULT_MOSAIC_SETTINGS: MosaicPluginSettings = {
   resolution: "720p",
   fps: 25,
   hwAccel: "auto",
+  lowCpuMode: false,
   maxConcurrentStreams: 1,
   idleTimeoutSeconds: 15,
 };
@@ -139,7 +142,7 @@ const VALID_LAYOUTS = new Set<MosaicLayoutId>([
 ]);
 const VALID_AUDIO_MODES = new Set<MosaicAudioMode>(["slot", "tracks", "mix", "mute"]);
 const VALID_RESOLUTIONS = new Set<MosaicResolution>(["540p", "720p", "1080p"]);
-const VALID_FPS = new Set<MosaicFps>([20, 25, 30]);
+const VALID_FPS = new Set<MosaicFps>([15, 20, 25, 30]);
 const VALID_HW_ACCEL = new Set<MosaicHwAccel>(["auto", "none", "vaapi", "nvenc", "videotoolbox", "v4l2m2m"]);
 
 export const RESOLUTION_PROFILES: Record<MosaicResolution, { width: number; height: number; bitrateKbps: number }> = {
@@ -172,6 +175,7 @@ export function normalizeMosaicSettings(raw: unknown, fallback: MosaicPluginSett
     resolution,
     fps,
     hwAccel,
+    lowCpuMode: typeof src.lowCpuMode === "boolean" ? src.lowCpuMode : fallback.lowCpuMode,
     maxConcurrentStreams: maxConcurrent,
     idleTimeoutSeconds: idleTimeout,
   };
@@ -705,6 +709,7 @@ export function registerMosaicStreamRoute(app: express.Express, deps: MosaicRout
       fps,
       videoBitrateKbps: profile.bitrateKbps,
       hwAccel: settings.hwAccel,
+      lowCpuMode: settings.lowCpuMode,
       audioMode: mosaic.audioMode,
       audioSlotIndex: mosaic.audioSlotIndex,
       backgroundColor: mosaic.backgroundColor,

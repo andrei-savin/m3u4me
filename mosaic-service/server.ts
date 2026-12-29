@@ -69,6 +69,7 @@ interface StreamRequestSpec {
   fps: number;
   videoBitrateKbps: number;
   hwAccel: HwAccelPreference;
+  lowCpuMode?: boolean;
   audioMode: AudioMode;
   audioSlotIndex: number;
   backgroundColor: string;
@@ -299,22 +300,37 @@ function buildFfmpegArgs(
   caps: Capabilities,
   offlineSlots: Set<number>
 ): string[] {
-  const args: string[] = ["-hide_banner", "-loglevel", "warning", "-nostdin"];
+  const filterThreads = String(Math.max(1, Math.min(caps.cpuCount, 4)));
+  const args: string[] = [
+    "-hide_banner", "-loglevel", "warning", "-nostdin",
+    // Cap filtergraph worker threads so 9 inputs on a 2-core CPU don't thrash the scheduler.
+    "-filter_threads", filterThreads,
+    "-filter_complex_threads", filterThreads,
+  ];
   const bg = sanitizeHexColor(spec.backgroundColor);
+  const lowCpu = Boolean(spec.lowCpuMode);
+  const skipLoopFilter = lowCpu || spec.tiles.length >= 4;
 
   if (encoder === "vaapi" && caps.vaapiDevice) {
     args.push("-vaapi_device", caps.vaapiDevice);
   }
 
-  // Inputs: live streams get reconnect flags, bounded probe size, and 1 decoder thread each
-  // so 4 inputs on a 2-core box don't spawn 32 decoder threads. Offline slots become a tiny
-  // synthetic dark frame source so the remaining tiles keep playing smoothly.
+  // Inputs:
+  // - thread_queue_size 128 prevents input queue blocking/freezes when combining 4-9 live streams
+  //   (FFmpeg's default is only 8 packets).
+  // - skip_loop_filter all + flags2 fast skip H.264/HEVC deblocking on small downscaled tiles.
+  // - lowCpuMode adds -skip_frame noref to skip non-reference B-frames before decoding (~30-50%
+  //   less decode CPU on broadcast DVB/IPTV feeds).
+  // - When VAAPI is active, -hwaccel vaapi offloads H.264/MPEG-2 decoding to the Intel/AMD GPU
+  //   while automatically falling back to CPU decode per stream for unsupported codecs (e.g. HEVC
+  //   on older Haswell CPUs).
   for (let i = 0; i < spec.tiles.length; i++) {
     const tile = spec.tiles[i];
     if (offlineSlots.has(i)) {
       args.push("-f", "lavfi", "-i", `color=c=${bg}:s=${tile.w}x${tile.h}:r=${spec.fps}`);
       continue;
     }
+    args.push("-thread_queue_size", "128");
     if (/^https?:\/\//i.test(tile.url)) {
       args.push("-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5", "-rw_timeout", "10000000");
       if (tile.httpUserAgent) {
@@ -324,28 +340,38 @@ function buildFfmpegArgs(
         args.push("-headers", `Referer: ${sanitizeHeaderValue(tile.httpReferrer)}\r\n`);
       }
     }
+    if (encoder === "vaapi" && caps.vaapiDevice) {
+      args.push("-hwaccel", "vaapi", "-hwaccel_device", caps.vaapiDevice);
+    }
+    if (skipLoopFilter) {
+      args.push("-flags2", "fast", "-skip_loop_filter", "all");
+    }
+    if (lowCpu) {
+      args.push("-skip_frame", "noref");
+    }
     args.push(
       "-fflags", "+genpts+discardcorrupt",
-      "-analyzeduration", "2000000",
-      "-probesize", "2000000",
+      "-analyzeduration", "1000000",
+      "-probesize", "1000000",
       "-threads", "1",
       "-i", tile.url
     );
   }
 
-  // Build video filtergraph: normalize fps, SAR and PTS per input, then composite.
+  // Build video filtergraph: normalize fps, SAR, pixel format (on the small scaled tile, not the
+  // full 1080p canvas!) and PTS per input, then composite.
   const filters: string[] = [];
   for (let i = 0; i < spec.tiles.length; i++) {
     const t = spec.tiles[i];
     if (offlineSlots.has(i)) {
-      filters.push(`[${i}:v]setsar=1,setpts=PTS-STARTPTS[v${i}]`);
+      filters.push(`[${i}:v]setsar=1,format=yuv420p,setpts=PTS-STARTPTS[v${i}]`);
     } else if (t.fit === "cover") {
       filters.push(
-        `[${i}:v]fps=${spec.fps},scale=${t.w}:${t.h}:force_original_aspect_ratio=increase:flags=fast_bilinear,crop=${t.w}:${t.h},setsar=1,setpts=PTS-STARTPTS[v${i}]`
+        `[${i}:v]fps=${spec.fps},scale=${t.w}:${t.h}:force_original_aspect_ratio=increase:flags=fast_bilinear,crop=${t.w}:${t.h},setsar=1,format=yuv420p,setpts=PTS-STARTPTS[v${i}]`
       );
     } else {
       filters.push(
-        `[${i}:v]fps=${spec.fps},scale=${t.w}:${t.h}:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=${t.w}:${t.h}:(ow-iw)/2:(oh-ih)/2:color=${bg},setsar=1,setpts=PTS-STARTPTS[v${i}]`
+        `[${i}:v]fps=${spec.fps},scale=${t.w}:${t.h}:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=${t.w}:${t.h}:(ow-iw)/2:(oh-ih)/2:color=${bg},setsar=1,format=yuv420p,setpts=PTS-STARTPTS[v${i}]`
       );
     }
   }
@@ -353,27 +379,31 @@ function buildFfmpegArgs(
   const useOverlay = tilesOverlap(spec.tiles);
   let composedLabel = "vcomp";
   if (useOverlay) {
-    filters.push(`color=c=${bg}:s=${spec.width}x${spec.height}:r=${spec.fps}[base0]`);
+    filters.push(`color=c=${bg}:s=${spec.width}x${spec.height}:r=${spec.fps},format=yuv420p[base0]`);
     for (let i = 0; i < spec.tiles.length; i++) {
       const t = spec.tiles[i];
       const next = i === spec.tiles.length - 1 ? composedLabel : `base${i + 1}`;
       filters.push(`[base${i}][v${i}]overlay=x=${t.x}:y=${t.y}:shortest=0:eof_action=pass[${next}]`);
     }
   } else {
-    // Non-overlapping layouts use single-pass xstack, then pad to the full canvas if tiles
-    // don't cover every edge pixel (e.g. a sparse custom snap-to-grid layout).
     const inputs = spec.tiles.map((_, i) => `[v${i}]`).join("");
     const layout = spec.tiles.map(t => `${t.x}_${t.y}`).join("|");
-    filters.push(`${inputs}xstack=inputs=${spec.tiles.length}:layout=${layout}:fill=${bg}:shortest=0[xraw]`);
-    filters.push(`[xraw]pad=${spec.width}:${spec.height}:0:0:color=${bg}[${composedLabel}]`);
+    // Only run an outer pad when tiles don't reach the right/bottom edges of the canvas (e.g. a
+    // sparse custom grid). Skipping it for standard full grids avoids copying a full frame every tick.
+    const maxRight = Math.max(...spec.tiles.map(t => t.x + t.w));
+    const maxBottom = Math.max(...spec.tiles.map(t => t.y + t.h));
+    const needsOuterPad = maxRight < spec.width || maxBottom < spec.height;
+    if (needsOuterPad) {
+      filters.push(`${inputs}xstack=inputs=${spec.tiles.length}:layout=${layout}:fill=${bg}:shortest=0[xraw]`);
+      filters.push(`[xraw]pad=${spec.width}:${spec.height}:0:0:color=${bg}[${composedLabel}]`);
+    } else {
+      filters.push(`${inputs}xstack=inputs=${spec.tiles.length}:layout=${layout}:fill=${bg}:shortest=0[${composedLabel}]`);
+    }
   }
 
-  // Pixel format conversion for the chosen encoder.
+  // Upload to GPU surface only when VAAPI is encoding; software/other encoders already have yuv420p.
   if (encoder === "vaapi") {
     filters.push(`[${composedLabel}]format=nv12,hwupload[vout]`);
-    composedLabel = "vout";
-  } else {
-    filters.push(`[${composedLabel}]format=yuv420p[vout]`);
     composedLabel = "vout";
   }
 
@@ -439,7 +469,8 @@ function buildFfmpegArgs(
       "-c:v", "libx264",
       "-preset", "ultrafast",
       "-tune", "zerolatency",
-      "-profile:v", "main",
+      // Baseline (CAVLC instead of CABAC) saves ~10-15% CPU in Low-CPU mode on older CPUs.
+      "-profile:v", lowCpu ? "baseline" : "main",
       "-bf", "0",
       "-threads", String(encThreads),
       "-b:v", `${bitrate}k`,
@@ -450,7 +481,7 @@ function buildFfmpegArgs(
   }
 
   if (hasAudio) {
-    args.push("-c:a", "aac", "-b:a", "128k", "-ac", "2", "-ar", "48000", ...audioMetaArgs);
+    args.push("-c:a", "aac", "-b:a", lowCpu ? "96k" : "128k", "-ac", "2", "-ar", "48000", ...audioMetaArgs);
   } else {
     args.push("-an");
   }

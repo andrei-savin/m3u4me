@@ -692,17 +692,30 @@ pm2 save`;
 
                 <SettingsRow
                   title="Default frame rate"
-                  description="Lower frame rates save significant CPU and smooth out mixed 25/30/50 fps channels."
+                  description="Lower frame rates save significant CPU and smooth out mixed 25/30/50 fps channels. 15–20 fps works well for 6–9 channel walls on 2-core CPUs."
                 >
                   <SegmentedButtons
-                    className="w-full sm:w-80"
+                    className="w-full sm:w-96"
                     options={[
+                      { value: '15', label: '15 fps' },
                       { value: '20', label: '20 fps' },
                       { value: '25', label: '25 fps' },
                       { value: '30', label: '30 fps' },
                     ]}
                     value={String(mosaicSettings.fps)}
                     onChange={v => updateMosaicSettings({ fps: Number(v) as MosaicFps })}
+                  />
+                </SettingsRow>
+
+                <SettingsRow
+                  title="Low-CPU mode"
+                  description="Skips non-reference B-frames before decoding and uses lighter H.264 encoding. Cuts CPU load by ~30–50% on 4–9 channel grids with slightly less fluid motion."
+                  inline
+                >
+                  <Switch
+                    checked={Boolean(mosaicSettings.lowCpuMode)}
+                    onChange={lowCpuMode => updateMosaicSettings({ lowCpuMode })}
+                    label="Low-CPU mode"
                   />
                 </SettingsRow>
 

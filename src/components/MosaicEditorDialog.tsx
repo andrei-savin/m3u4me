@@ -904,6 +904,7 @@ export default function MosaicEditorDialog({ open, editing, sources, onClose, on
               className="field bg-dialog h-11 max-md:text-base"
             >
               <option value="">Use plugin default</option>
+              <option value="15">15 fps</option>
               <option value="20">20 fps</option>
               <option value="25">25 fps</option>
               <option value="30">30 fps</option>

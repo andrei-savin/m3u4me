@@ -5,11 +5,10 @@ FROM node:22-alpine
 
 WORKDIR /app
 
-# FFmpeg + VAAPI hardware acceleration drivers (Intel/AMD on amd64, Mesa on both).
-# When /dev/dri is passed through in docker-compose.yml, m3u4me-mosaic automatically
-# offloads H.264 encoding to the GPU and falls back to CPU if unavailable.
+# FFmpeg + VAAPI hardware acceleration drivers (Intel/AMD on amd64 — both modern
+# intel-media-driver and legacy libva-intel-driver for 4th-gen Haswell/Broadwell — plus Mesa).
 RUN apk add --no-cache ffmpeg libva mesa-va-gallium \
-  && if [ "$(uname -m)" = "x86_64" ]; then apk add --no-cache intel-media-driver; fi
+  && if [ "$(uname -m)" = "x86_64" ]; then apk add --no-cache intel-media-driver libva-intel-driver; fi
 
 COPY package.json ./
 COPY mosaic-service/server.ts ./mosaic-service/server.ts
