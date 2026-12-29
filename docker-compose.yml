@@ -16,3 +16,13 @@ services:
       - PORT=8080
       - NODE_ENV=production
     restart: unless-stopped
+
+  # Optional: Stream Mosaics companion (only uncomment if you want to combine
+  # channels into multi-view mosaic streams — see Settings → Plugins).
+  # m3u4me-mosaic:
+  #   image: ghcr.io/andrei-savin/m3u4me-mosaic:latest
+  #   container_name: m3u4me-mosaic
+  #   restart: unless-stopped
+  #   # Optional: pass through Intel/AMD GPU for low-CPU hardware encoding:
+  #   # devices:
+  #   #   - /dev/dri:/dev/dri

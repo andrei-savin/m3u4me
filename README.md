@@ -64,6 +64,7 @@ Not on Linux, or prefer Docker? See [all the ways to install m3u4me](docs/instal
 
 - **[Many playlists](docs/features.md#playlists-and-channels)**, each with a short, easy-to-type link like `http://IP:port/1`.
 - **[Channel sources](docs/features.md#sources)**: connect your Xtream Codes account, a playlist link or a file, then pick the channels you want.
+- **[Stream mosaics (optional)](docs/features.md#stream-mosaics-optional)**: combine 2–6 channels into one on-demand multi-view stream with custom layouts and switchable audio tracks, powered by an optional companion service.
 - **[Channel sync](docs/features.md#channel-sync)**: channels stay up to date when your provider changes their links, names or logos.
 - **[TV guide (EPG)](docs/features.md#tv-guide-epg)**: browse what's on, and match your channels to the guide automatically.
 - **[Printable channel list](docs/features.md#printable-channel-list)**: turn any playlist into a neat A4 PDF.

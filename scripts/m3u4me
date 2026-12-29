@@ -18,6 +18,9 @@ SERVICE_NAME="m3u4me"
 ENV_FILE="/etc/m3u4me.env"
 CLI_PATH="/usr/local/bin/m3u4me"
 UNIT_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+MOSAIC_SERVICE="m3u4me-mosaic"
+MOSAIC_ENV_FILE="/etc/m3u4me-mosaic.env"
+MOSAIC_UNIT_FILE="/etc/systemd/system/${MOSAIC_SERVICE}.service"
 
 say()  { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m !!\033[0m %s\n' "$*" >&2; }
@@ -127,6 +130,12 @@ cmd_update() {
       || warn "The update worked, but the m3u4me command itself couldn't be refreshed."
   fi
 
+  # If the optional Stream Mosaics companion is installed, restart it so it picks up any updates too.
+  if [ -f "$MOSAIC_UNIT_FILE" ] && systemctl is-enabled --quiet "$MOSAIC_SERVICE" 2>/dev/null; then
+    say "Restarting the Stream Mosaics companion ..."
+    systemctl restart "$MOSAIC_SERVICE" || warn "Couldn't restart ${MOSAIC_SERVICE}. Check:  sudo journalctl -u ${MOSAIC_SERVICE} -n 50 --no-pager"
+  fi
+
   say "m3u4me is now on ${new}."
 }
 
@@ -187,6 +196,11 @@ cmd_uninstall() {
     [ "$reply" = "yes" ] || die "Cancelled."
   fi
 
+  if [ -f "$MOSAIC_UNIT_FILE" ]; then
+    systemctl disable --now "$MOSAIC_SERVICE" >/dev/null 2>&1 || true
+    rm -f "$MOSAIC_UNIT_FILE"
+  fi
+
   if [ -f "$UNIT_FILE" ]; then
     systemctl disable --now "$SERVICE_NAME" >/dev/null 2>&1 || true
     rm -f "$UNIT_FILE"
@@ -195,7 +209,7 @@ cmd_uninstall() {
 
   if [ "$purge" -eq 1 ]; then
     rm -rf "$APP_DIR"
-    rm -f "$ENV_FILE"
+    rm -f "$ENV_FILE" "$MOSAIC_ENV_FILE"
     userdel "$APP_USER" >/dev/null 2>&1 || true
     say "m3u4me and all its data have been removed."
   else
@@ -217,6 +231,107 @@ cmd_uninstall() {
   rm -f "$CLI_PATH"
 }
 
+cmd_install_mosaic() {
+  need_root install-mosaic
+  require_install
+
+  [ -f "$APP_DIR/mosaic-service/server.ts" ] \
+    || die "This version of m3u4me doesn't include the Stream Mosaics companion yet. Run 'sudo m3u4me update' first."
+
+  if ! command -v ffmpeg >/dev/null 2>&1; then
+    say "Installing FFmpeg ..."
+    if command -v apt-get >/dev/null 2>&1; then
+      DEBIAN_FRONTEND=noninteractive apt-get update -qq
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg >/dev/null
+    elif command -v dnf >/dev/null 2>&1; then
+      dnf install -y -q ffmpeg >/dev/null \
+        || die "Couldn't install ffmpeg with dnf (on Fedora, enable RPM Fusion first, then install ffmpeg and re-run this command)."
+    else
+      die "Please install ffmpeg manually, then re-run:  sudo m3u4me install-mosaic"
+    fi
+  else
+    say "FFmpeg is already installed."
+  fi
+
+  # Leave MOSAIC_PORT unset by default so the companion tries 127.0.0.1:8085 and
+  # automatically picks the next free port if another app already uses 8085.
+  if [ ! -f "$MOSAIC_ENV_FILE" ]; then
+    cat > "$MOSAIC_ENV_FILE" <<EOF
+# m3u4me-mosaic companion settings.
+# After changing anything here, run:  sudo systemctl restart ${MOSAIC_SERVICE}
+MOSAIC_HOST=127.0.0.1
+${MOSAIC_PORT:+MOSAIC_PORT=${MOSAIC_PORT}}
+EOF
+  fi
+
+  # Add GPU render/video groups when they exist on the host so VAAPI hardware encoding
+  # works out of the box if /dev/dri is present.
+  local extra_groups=""
+  for grp in video render; do
+    if getent group "$grp" >/dev/null 2>&1; then
+      extra_groups="${extra_groups:+${extra_groups} }${grp}"
+    fi
+  done
+
+  local node_bin
+  node_bin="$(command -v node)"
+
+  cat > "$MOSAIC_UNIT_FILE" <<EOF
+[Unit]
+Description=m3u4me-mosaic — optional Stream Mosaics companion for m3u4me
+Documentation=https://github.com/andrei-savin/m3u4me
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=${APP_USER}
+Group=${APP_USER}
+${extra_groups:+SupplementaryGroups=${extra_groups}}
+WorkingDirectory=${APP_DIR}
+EnvironmentFile=${MOSAIC_ENV_FILE}
+Environment=NODE_ENV=production
+ExecStart=${node_bin} mosaic-service/server.ts
+Restart=on-failure
+RestartSec=5
+Nice=10
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=${APP_DIR}/data
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+  say "Starting the ${MOSAIC_SERVICE} service ..."
+  systemctl daemon-reload
+  systemctl enable --quiet "$MOSAIC_SERVICE"
+  systemctl restart "$MOSAIC_SERVICE"
+
+  sleep 2
+  if systemctl is-active --quiet "$MOSAIC_SERVICE"; then
+    say "m3u4me-mosaic is running."
+    echo "    Open m3u4me → Settings → Plugins → Stream mosaics to turn it on."
+    echo "    Logs:  sudo journalctl -u ${MOSAIC_SERVICE} -f"
+  else
+    die "${MOSAIC_SERVICE} did not start. Check:  sudo journalctl -u ${MOSAIC_SERVICE} -n 50 --no-pager"
+  fi
+}
+
+cmd_uninstall_mosaic() {
+  need_root uninstall-mosaic
+  if [ -f "$MOSAIC_UNIT_FILE" ]; then
+    systemctl disable --now "$MOSAIC_SERVICE" >/dev/null 2>&1 || true
+    rm -f "$MOSAIC_UNIT_FILE"
+    systemctl daemon-reload
+  fi
+  rm -f "$MOSAIC_ENV_FILE" "$APP_DIR/data/mosaic-endpoint.json"
+  say "Stream Mosaics companion removed. Your saved mosaics stay in m3u4me's data folder."
+}
+
 usage() {
   cat <<'EOF'
 m3u4me — self-hosted M3U playlist manager
@@ -228,6 +343,8 @@ Usage: m3u4me <command>
   status              Show whether m3u4me is running
   logs                Follow the live log, Ctrl+C to stop (needs sudo)
   version             Show the installed release
+  install-mosaic      Install the optional Stream Mosaics companion (needs sudo)
+  uninstall-mosaic    Remove the Stream Mosaics companion (needs sudo)
   uninstall [--purge] Remove m3u4me. Keeps your playlists unless --purge (needs sudo)
 
 EOF
@@ -239,6 +356,8 @@ case "${1:-help}" in
   status)             cmd_status ;;
   logs)               cmd_logs ;;
   version)            cmd_version ;;
+  install-mosaic)     cmd_install_mosaic ;;
+  uninstall-mosaic)   cmd_uninstall_mosaic ;;
   uninstall)          shift; cmd_uninstall "$@" ;;
   help|-h|--help)     usage ;;
   *)                  usage; exit 1 ;;

@@ -12,6 +12,7 @@
   "scripts": {
     "start": "node server.ts",
     "dev": "tsx server.ts",
+    "mosaic": "node mosaic-service/server.ts",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist",

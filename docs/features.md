@@ -4,7 +4,7 @@
 
 This page is a tour of everything m3u4me can do.
 
-**On this page:** [Guided setup](#guided-setup) · [Playlists and channels](#playlists-and-channels) · [Sources](#sources) · [Channel sync](#channel-sync) · [TV guide (EPG)](#tv-guide-epg) · [Printable channel list](#printable-channel-list) · [Backup & restore](#backup--restore) · [Search and shortcuts](#search-and-shortcuts) · [On your phone](#on-your-phone) · [Look and feel](#look-and-feel)
+**On this page:** [Guided setup](#guided-setup) · [Playlists and channels](#playlists-and-channels) · [Sources](#sources) · [Stream mosaics (optional)](#stream-mosaics-optional) · [Channel sync](#channel-sync) · [TV guide (EPG)](#tv-guide-epg) · [Printable channel list](#printable-channel-list) · [Backup & restore](#backup--restore) · [Search and shortcuts](#search-and-shortcuts) · [On your phone](#on-your-phone) · [Look and feel](#look-and-feel)
 
 ## Guided setup
 
@@ -48,6 +48,16 @@ A [channel source](glossary.md#channel-source) is where your channels come from,
 **Choose which app it downloads as.** If a provider only works with certain apps, choose which app the source downloads as: TiviMate, VLC, Kodi, a browser, or your own [user agent](glossary.md#user-agent). It's under **User agent (optional)** in the source's settings.
 
 **Errors in plain words.** When a download fails, the source tells you why in plain words and what to try, and keeps showing it until a download works. A failed source is retried every 5 minutes. See [Troubleshooting](troubleshooting.md#a-source-says-the-download-failed).
+
+## Stream mosaics (optional)
+
+Turn on **Stream mosaics** in **Settings → Plugins** to combine 2 to 6 channels from your sources into a single multi-view stream (for example, four sports matches side by side) and add it to any playlist.
+
+- **Separate companion service (`m3u4me-mosaic`).** Video encoding and FFmpeg live in an optional companion you install only if you want mosaics, so regular installs stay small and lightweight. Settings walks you through adding it for Docker, the Linux install script (`sudo m3u4me install-mosaic`), or PM2 — and detects it automatically (even if port 8085 is already taken on your server).
+- **On-demand streaming.** Mosaics do nothing while nobody is watching. They start when your TV app tunes in, share one stream across multiple TVs watching the same mosaic, and stop automatically a few seconds after the last viewer leaves.
+- **Presets and custom grid.** Pick from 9 layouts (side by side, Picture-in-Picture, 2×2, 1 large + 3 side/bottom, 3×2…) or switch to **Custom** to drag and resize tiles on a 12×12 snap grid.
+- **Switchable audio tracks.** Listen to one tile, mix them, mute, or embed every tile as its own audio track so you can switch which channel you hear straight from your TV remote.
+- **Built for low-end hardware.** Defaults to 720p @ 25 fps (with a Lite 540p mode for Raspberry Pis), automatically uses hardware encoding (Intel/AMD VAAPI, Apple VideoToolbox, NVIDIA NVENC, Pi V4L2) when available, and limits how many mosaics can run at once.
 
 ## Channel sync
 

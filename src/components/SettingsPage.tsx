@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useStore } from '../store';
-import { api, clearSessionToken, setSessionToken, triggerRefresh, triggerEpgRefresh, triggerChannelPoolRefresh, SyncFieldToggles as SyncFieldTogglesValue } from '../apiClient';
+import { api, clearSessionToken, setSessionToken, triggerRefresh, triggerEpgRefresh, triggerChannelPoolRefresh, triggerSettingsRefresh, SyncFieldToggles as SyncFieldTogglesValue, MosaicPluginSettings, MosaicCompanionCheck, MosaicResolution, MosaicFps, MosaicHwAccel } from '../apiClient';
 import Switch from './Switch';
 import { COLOR_STYLES, previewColorStyle } from '../utils/materialTheme';
 import SegmentedButtons from './SegmentedButtons';
@@ -71,14 +71,103 @@ export default function SettingsPage() {
     checkAuthStatus();
   }, []);
 
-  // Channel sync defaults live in db.json (not localStorage like the appearance settings), so
-  // they're the same on every device the app is opened from.
+  // Channel sync defaults and optional plugins live in db.json (not localStorage like the
+  // appearance settings), so they're the same on every device the app is opened from.
   const [syncDefaults, setSyncDefaults] = useState<SyncFieldTogglesValue | null>(null);
+  const [mosaicSettings, setMosaicSettings] = useState<MosaicPluginSettings | null>(null);
+  const [mosaicStatus, setMosaicStatus] = useState<MosaicCompanionCheck | null>(null);
+  const [checkingMosaic, setCheckingMosaic] = useState(false);
+  const [mosaicUrlDraft, setMosaicUrlDraft] = useState('');
+  const [mosaicSecretDraft, setMosaicSecretDraft] = useState('');
+  const [showMosaicSecret, setShowMosaicSecret] = useState(false);
+  const [setupGuideTab, setSetupGuideTab] = useState<'docker' | 'linux' | 'pm2'>('docker');
+  const [copiedSnippet, setCopiedSnippet] = useState(false);
+
+  const checkMosaicCompanion = async (opts?: { url?: string; secret?: string; refresh?: boolean }) => {
+    setCheckingMosaic(true);
+    try {
+      const res = await api.getMosaicPluginStatus(opts);
+      setMosaicStatus(res);
+    } catch (e) {
+      console.error(e);
+      setMosaicStatus(null);
+    } finally {
+      setCheckingMosaic(false);
+    }
+  };
+
   useEffect(() => {
     api.getSettings()
-      .then(s => setSyncDefaults(s.defaultSyncFields))
-      .catch(e => { console.error(e); notifyError(e, "Couldn't load your channel sync settings. Reload the page to try again."); });
+      .then(s => {
+        setSyncDefaults(s.defaultSyncFields);
+        const m = s.plugins?.mosaic ?? null;
+        setMosaicSettings(m);
+        if (m) {
+          setMosaicUrlDraft(m.companionUrl);
+          setMosaicSecretDraft(m.companionSecret);
+          if (m.enabled) checkMosaicCompanion();
+        }
+      })
+      .catch(e => { console.error(e); notifyError(e, "Couldn't load your settings. Reload the page to try again."); });
   }, []);
+
+  const updateMosaicSettings = async (patch: Partial<MosaicPluginSettings>, recheck = false) => {
+    if (!mosaicSettings) return;
+    const previous = mosaicSettings;
+    const next: MosaicPluginSettings = { ...mosaicSettings, ...patch };
+    setMosaicSettings(next);
+    try {
+      const saved = await api.updateSettings({ plugins: { mosaic: next } });
+      const savedMosaic = saved.plugins?.mosaic ?? next;
+      setMosaicSettings(savedMosaic);
+      triggerSettingsRefresh();
+      if (savedMosaic.enabled && (recheck || (!previous.enabled && savedMosaic.enabled))) {
+        checkMosaicCompanion({ refresh: true });
+      }
+      if (!savedMosaic.enabled) {
+        setMosaicStatus(null);
+      }
+    } catch (e) {
+      console.error(e);
+      setMosaicSettings(previous);
+      notifyError(e, "Couldn't save your Stream Mosaics settings. Try again.");
+    }
+  };
+
+  const handleSaveMosaicConnection = async () => {
+    await updateMosaicSettings(
+      { companionUrl: mosaicUrlDraft.trim(), companionSecret: mosaicSecretDraft.trim() },
+      true
+    );
+  };
+
+  const DOCKER_MOSAIC_SNIPPET = `  m3u4me-mosaic:
+    image: ghcr.io/andrei-savin/m3u4me-mosaic:latest
+    container_name: m3u4me-mosaic
+    restart: unless-stopped
+    # Optional: pass through Intel/AMD GPU for low-CPU hardware encoding:
+    # devices:
+    #   - /dev/dri:/dev/dri`;
+  const LINUX_MOSAIC_SNIPPET = `sudo m3u4me install-mosaic`;
+  const PM2_MOSAIC_SNIPPET = `# 1. Make sure ffmpeg is installed (e.g. sudo apt install ffmpeg)
+# 2. From your m3u4me folder:
+pm2 start mosaic-service/ecosystem.config.cjs
+pm2 save`;
+
+  const currentSetupSnippet = setupGuideTab === 'docker'
+    ? DOCKER_MOSAIC_SNIPPET
+    : setupGuideTab === 'linux'
+      ? LINUX_MOSAIC_SNIPPET
+      : PM2_MOSAIC_SNIPPET;
+
+  const handleCopySnippet = async () => {
+    if (await copyToClipboard(currentSetupSnippet)) {
+      setCopiedSnippet(true);
+      setTimeout(() => setCopiedSnippet(false), 2000);
+    } else {
+      notifyError(null, "Couldn't copy the command. Select it and copy it yourself.");
+    }
+  };
 
   const handleSyncDefaultsChange = async (next: SyncFieldTogglesValue) => {
     const previous = syncDefaults;
@@ -143,7 +232,18 @@ export default function SettingsPage() {
       triggerRefresh();
       triggerEpgRefresh();
       triggerChannelPoolRefresh();
-      api.getSettings().then(s => setSyncDefaults(s.defaultSyncFields)).catch(console.error);
+      triggerSettingsRefresh();
+      api.getSettings().then(s => {
+        setSyncDefaults(s.defaultSyncFields);
+        const m = s.plugins?.mosaic ?? null;
+        setMosaicSettings(m);
+        if (m) {
+          setMosaicUrlDraft(m.companionUrl);
+          setMosaicSecretDraft(m.companionSecret);
+          if (m.enabled) checkMosaicCompanion({ refresh: true });
+          else setMosaicStatus(null);
+        }
+      }).catch(console.error);
       closeRestore();
       notifyInfo(`Backup restored: ${describeRestoredBackup(result)}. Your sources are refreshing in the background.`);
     } catch (e) {
@@ -393,6 +493,256 @@ export default function SettingsPage() {
                 <p className="text-body-md text-on-surface-variant">Loading…</p>
               )}
             </SettingsRow>
+          </SettingsSection>
+
+          {/* ── Plugins ───────────────────────────────────────────────────── */}
+          <SettingsSection icon={<Icon name="extension" className="text-[24px]" />} title="Plugins">
+            <SettingsRow
+              title="Stream mosaics"
+              description="Combine 2 or more channels from your sources into one multi-view stream. Streams run on demand via a separate companion service so unused installs stay lightweight."
+              inline
+            >
+              <Switch
+                checked={Boolean(mosaicSettings?.enabled)}
+                onChange={enabled => updateMosaicSettings({ enabled })}
+                label="Stream mosaics"
+              />
+            </SettingsRow>
+
+            {mosaicSettings?.enabled && (
+              <>
+                <SettingsRow
+                  title="Companion service"
+                  description="m3u4me looks for m3u4me-mosaic automatically (Docker network or localhost, including auto-picked ports). Leave blank for Auto, or enter an address to run it on another machine."
+                >
+                  {/* Status readout */}
+                  <div className={`flex items-start gap-3 rounded-xl p-3.5 ${
+                    checkingMosaic
+                      ? 'bg-surface-container-highest text-on-surface'
+                      : mosaicStatus?.reachable && !mosaicStatus.authError && mosaicStatus.capabilities?.ffmpegAvailable
+                        ? 'bg-secondary-container text-on-secondary-container'
+                        : 'bg-error-container text-on-error-container'
+                  }`}>
+                    {checkingMosaic ? (
+                      <LoadingIndicator size={20} className="shrink-0 mt-0.5 text-primary" />
+                    ) : (
+                      <Icon
+                        name={mosaicStatus?.reachable && !mosaicStatus.authError && mosaicStatus.capabilities?.ffmpegAvailable ? 'check_circle' : 'warning'}
+                        className="text-[22px] shrink-0 mt-0.5"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <p className="text-label-lg">
+                        {checkingMosaic
+                          ? 'Checking companion service…'
+                          : mosaicStatus?.reachable && !mosaicStatus.authError && mosaicStatus.capabilities?.ffmpegAvailable
+                            ? `Connected${mosaicStatus.autoDetected ? ' (auto-detected)' : ''}`
+                            : mosaicStatus?.authError
+                              ? 'Companion secret required'
+                              : 'Companion service not detected'}
+                      </p>
+                      {!checkingMosaic && mosaicStatus?.reachable && mosaicStatus.capabilities?.ffmpegAvailable && (
+                        <p className="text-body-sm opacity-90">
+                          {mosaicStatus.url} · FFmpeg {mosaicStatus.capabilities.ffmpegVersion} ·{' '}
+                          {mosaicStatus.capabilities.recommendedEncoder && mosaicStatus.capabilities.recommendedEncoder !== 'software'
+                            ? `Hardware encoding ready (${mosaicStatus.capabilities.recommendedEncoder.toUpperCase()})`
+                            : `CPU encoding (${mosaicStatus.capabilities.cpuCount} core${mosaicStatus.capabilities.cpuCount === 1 ? '' : 's'})`}
+                        </p>
+                      )}
+                      {!checkingMosaic && mosaicStatus?.error && (
+                        <p className="text-body-sm opacity-90">{mosaicStatus.error}</p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => checkMosaicCompanion({ url: mosaicUrlDraft.trim(), secret: mosaicSecretDraft.trim(), refresh: true })}
+                      disabled={checkingMosaic}
+                      className="md-btn icon-btn w-9 h-9 shrink-0"
+                      title="Re-check companion"
+                      aria-label="Re-check companion"
+                    >
+                      <Icon name="refresh" className="text-[20px]" />
+                    </button>
+                  </div>
+
+                  {/* Connection inputs */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="field-label">Companion address (optional)</label>
+                      <input
+                        type="text"
+                        value={mosaicUrlDraft}
+                        onChange={e => setMosaicUrlDraft(e.target.value)}
+                        onKeyDown={e => e.key === 'Enter' && handleSaveMosaicConnection()}
+                        placeholder="Auto (Docker or localhost)"
+                        className="field h-11 max-md:text-base font-mono text-body-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="field-label">Shared secret (optional)</label>
+                      <div className="relative">
+                        <input
+                          type={showMosaicSecret ? 'text' : 'password'}
+                          value={mosaicSecretDraft}
+                          onChange={e => setMosaicSecretDraft(e.target.value)}
+                          onKeyDown={e => e.key === 'Enter' && handleSaveMosaicConnection()}
+                          placeholder="Only if MOSAIC_SECRET is set"
+                          className="field h-11 pr-11 max-md:text-base"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowMosaicSecret(v => !v)}
+                          className="md-btn icon-btn w-9 h-9 absolute right-1 top-1/2 -translate-y-1/2"
+                          tabIndex={-1}
+                          aria-label={showMosaicSecret ? 'Hide secret' : 'Show secret'}
+                        >
+                          <Icon name={showMosaicSecret ? 'visibility_off' : 'visibility'} className="text-[20px]" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleSaveMosaicConnection}
+                      disabled={checkingMosaic}
+                      className="md-btn btn btn-tonal h-9 px-4"
+                    >
+                      Save &amp; test connection
+                    </button>
+                    {mosaicUrlDraft && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMosaicUrlDraft('');
+                          updateMosaicSettings({ companionUrl: '' }, true);
+                        }}
+                        className="md-btn btn btn-text h-9"
+                      >
+                        Reset to auto
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Setup instructions when companion isn't reachable yet (or always expandable) */}
+                  <details open={!checkingMosaic && !(mosaicStatus?.reachable && mosaicStatus.capabilities?.ffmpegAvailable)} className="rounded-xl border border-outline-variant p-3.5">
+                    <summary className="cursor-pointer text-label-lg text-on-surface select-none">
+                      How to install the companion service
+                    </summary>
+                    <div className="mt-3 space-y-3">
+                      <SegmentedButtons
+                        className="w-full sm:w-80"
+                        options={[
+                          { value: 'docker', label: 'Docker' },
+                          { value: 'linux', label: 'Linux script' },
+                          { value: 'pm2', label: 'PM2' },
+                        ]}
+                        value={setupGuideTab}
+                        onChange={v => setSetupGuideTab(v as 'docker' | 'linux' | 'pm2')}
+                      />
+                      <p className="text-body-sm text-on-surface-variant">
+                        {setupGuideTab === 'docker'
+                          ? 'Add this service under services: in your docker-compose.yml, then run docker compose up -d.'
+                          : setupGuideTab === 'linux'
+                            ? 'Installs FFmpeg and a separate m3u4me-mosaic service on localhost (picks a free port automatically if 8085 is busy).'
+                            : 'Starts the companion as a separate PM2 process. If port 8085 is taken, it automatically picks a free port and shares it with m3u4me.'}
+                      </p>
+                      <div className="relative rounded-xl bg-surface-container-highest p-3 pr-12 overflow-x-auto">
+                        <pre className="text-body-sm font-mono text-on-surface whitespace-pre">{currentSetupSnippet}</pre>
+                        <button
+                          type="button"
+                          onClick={handleCopySnippet}
+                          className="md-btn icon-btn w-9 h-9 absolute right-1.5 top-1.5"
+                          title="Copy snippet"
+                          aria-label="Copy snippet"
+                        >
+                          {copiedSnippet ? <Icon name="check" className="text-[20px] text-primary" /> : <Icon name="content_copy" className="text-[20px]" />}
+                        </button>
+                      </div>
+                    </div>
+                  </details>
+                </SettingsRow>
+
+                <SettingsRow
+                  title="Default output quality"
+                  description="Balanced (720p) cuts CPU load by more than half vs 1080p while staying sharp on a TV. Lite (540p) is best for older Raspberry Pis."
+                >
+                  <SegmentedButtons
+                    className="w-full sm:w-96"
+                    options={[
+                      { value: '540p', label: 'Lite (540p)' },
+                      { value: '720p', label: 'Balanced (720p)' },
+                      { value: '1080p', label: 'HD (1080p)' },
+                    ]}
+                    value={mosaicSettings.resolution}
+                    onChange={v => updateMosaicSettings({ resolution: v as MosaicResolution })}
+                  />
+                </SettingsRow>
+
+                <SettingsRow
+                  title="Default frame rate"
+                  description="Lower frame rates save significant CPU and smooth out mixed 25/30/50 fps channels."
+                >
+                  <SegmentedButtons
+                    className="w-full sm:w-80"
+                    options={[
+                      { value: '20', label: '20 fps' },
+                      { value: '25', label: '25 fps' },
+                      { value: '30', label: '30 fps' },
+                    ]}
+                    value={String(mosaicSettings.fps)}
+                    onChange={v => updateMosaicSettings({ fps: Number(v) as MosaicFps })}
+                  />
+                </SettingsRow>
+
+                <SettingsRow
+                  title="Hardware acceleration & limits"
+                  description="Auto uses GPU encoding when available and falls back to CPU automatically. Keeping max active mosaics at 1 protects low-end hardware."
+                >
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="field-label">Encoder</label>
+                      <select
+                        value={mosaicSettings.hwAccel}
+                        onChange={e => updateMosaicSettings({ hwAccel: e.target.value as MosaicHwAccel })}
+                        className="field bg-pane h-11 max-md:text-base"
+                      >
+                        <option value="auto">Auto (recommended)</option>
+                        <option value="none">CPU only (libx264)</option>
+                        {(mosaicStatus?.capabilities?.hwEncoders || []).map(enc => (
+                          <option key={enc} value={enc}>{enc.toUpperCase()}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="field-label">Max active mosaics</label>
+                      <select
+                        value={mosaicSettings.maxConcurrentStreams}
+                        onChange={e => updateMosaicSettings({ maxConcurrentStreams: Number(e.target.value) })}
+                        className="field bg-pane h-11 max-md:text-base"
+                      >
+                        {[1, 2, 3, 4].map(n => (
+                          <option key={n} value={n}>{n} at a time</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="field-label">Stop after disconnect</label>
+                      <select
+                        value={mosaicSettings.idleTimeoutSeconds}
+                        onChange={e => updateMosaicSettings({ idleTimeoutSeconds: Number(e.target.value) })}
+                        className="field bg-pane h-11 max-md:text-base"
+                      >
+                        <option value={5}>5 seconds</option>
+                        <option value={15}>15 seconds</option>
+                        <option value={30}>30 seconds</option>
+                        <option value={60}>60 seconds</option>
+                      </select>
+                    </div>
+                  </div>
+                </SettingsRow>
+              </>
+            )}
           </SettingsSection>
 
           {/* ── Security ──────────────────────────────────────────────────── */}

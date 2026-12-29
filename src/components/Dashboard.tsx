@@ -1,6 +1,6 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, Suspense } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { usePlaylists, useEpgSources, useChannelPoolSources, api, triggerRefresh, triggerEpgRefresh, triggerChannelPoolRefresh, SearchResult } from '../apiClient';
+import { usePlaylists, useEpgSources, useChannelPoolSources, useMosaicPlugin, MOSAICS_SOURCE_ID, api, triggerRefresh, triggerEpgRefresh, triggerChannelPoolRefresh, SearchResult } from '../apiClient';
 import { useStore, notifyError, notifyInfo } from '../store';
 import PlaylistEditor from './PlaylistEditor';
 import NewPlaylistDialog from './NewPlaylistDialog';
@@ -25,6 +25,10 @@ import SortableNavRow from './SortableNavRow';
 import { DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import Icon from './Icon';
+import LoadingIndicator from './LoadingIndicator';
+
+// Lazy-loaded so installations that never turn on Stream Mosaics don't download its UI bundle.
+const MosaicViewer = React.lazy(() => import('./MosaicViewer'));
 
 // Keeps a dragged row moving straight up and down.
 const restrictToVerticalAxis = ({ transform }: any) => ({ ...transform, x: 0 });
@@ -210,6 +214,7 @@ export default function Dashboard({ activeView }: { activeView: 'playlists' | 'c
   const { playlists, loading, error: playlistsError, refetch: refetchPlaylists } = usePlaylists();
   const { sources: epgSources, loading: epgLoading, error: epgSourcesError, refetch: refetchEpgSources } = useEpgSources();
   const { sources: channelPoolSources, loading: channelPoolLoading, error: channelPoolSourcesError, refetch: refetchChannelPoolSources } = useChannelPoolSources();
+  const mosaicPlugin = useMosaicPlugin();
   const {
     activePlaylistId, setActivePlaylistId,
     activeEpgSourceId, setActiveEpgSourceId,
@@ -260,12 +265,13 @@ export default function Dashboard({ activeView }: { activeView: 'playlists' | 'c
     if (next !== current) setActivePlaylistId(next);
   }, [playlists, loading, playlistsError, setActivePlaylistId]);
   useEffect(() => {
-    if (channelPoolLoading || channelPoolSourcesError) return;
+    if (channelPoolLoading || channelPoolSourcesError || mosaicPlugin.loading) return;
     const current = useStore.getState().activeChannelPoolSourceId;
+    if (current === MOSAICS_SOURCE_ID && mosaicPlugin.enabled) return;
     if (current && channelPoolSources.some(s => s.id === current)) return;
-    const next = channelPoolSources[0]?.id ?? null;
+    const next = channelPoolSources[0]?.id ?? (mosaicPlugin.enabled ? MOSAICS_SOURCE_ID : null);
     if (next !== current) setActiveChannelPoolSourceId(next);
-  }, [channelPoolSources, channelPoolLoading, channelPoolSourcesError, setActiveChannelPoolSourceId]);
+  }, [channelPoolSources, channelPoolLoading, channelPoolSourcesError, mosaicPlugin.enabled, mosaicPlugin.loading, setActiveChannelPoolSourceId]);
   useEffect(() => {
     if (epgLoading || epgSourcesError) return;
     const current = useStore.getState().activeEpgSourceId;
@@ -274,7 +280,8 @@ export default function Dashboard({ activeView }: { activeView: 'playlists' | 'c
     if (next !== current) setActiveEpgSourceId(next);
   }, [epgSources, epgLoading, epgSourcesError, setActiveEpgSourceId]);
   const activePlaylist = playlists.find(p => p.id === activePlaylistId);
-  const activePoolSource = channelPoolSources.find(s => s.id === activeChannelPoolSourceId);
+  const isMosaicsSelected = mosaicPlugin.enabled && activeChannelPoolSourceId === MOSAICS_SOURCE_ID;
+  const activePoolSource = isMosaicsSelected ? undefined : channelPoolSources.find(s => s.id === activeChannelPoolSourceId);
   const activeEpgSource = epgSources.find(s => s.id === activeEpgSourceId);
   const [isCreating, setIsCreating] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
@@ -517,7 +524,7 @@ export default function Dashboard({ activeView }: { activeView: 'playlists' | 'c
               title: activeView === 'playlists'
                 ? 'My Playlists'
                 : activeView === 'channels'
-                  ? activePoolSource?.name ?? 'Sources'
+                  ? (isMosaicsSelected ? 'Mosaics' : activePoolSource?.name ?? 'Sources')
                   : activeEpgSource?.name ?? 'EPG',
             })}
         onMenu={() => setSidebarOpen(!isSidebarOpen)}
@@ -526,6 +533,16 @@ export default function Dashboard({ activeView }: { activeView: 'playlists' | 'c
         menuItems={activeView === 'playlists' && activePlaylist ? [] : [
           // The open source's or guide's own actions (bigger screens have them next to its
           // title). Uploaded files never download again, so they get no Refresh and no log.
+          activeView === 'channels' && isMosaicsSelected && {
+            label: 'Refresh status',
+            icon: <Icon name="refresh" className="text-[24px]" />,
+            onClick: () => mosaicPlugin.refetch(),
+          },
+          activeView === 'channels' && isMosaicsSelected && {
+            label: 'Plugin settings',
+            icon: <Icon name="settings" className="text-[24px]" />,
+            onClick: () => navigate('/settings'),
+          },
           activeView === 'channels' && activePoolSource && activePoolSource.type !== 'playlist-file' && {
             label: refreshingChannelPoolId === activePoolSource.id ? 'Downloading…' : 'Refresh source',
             icon: <Icon name="refresh" className="text-[24px]" />,
@@ -701,6 +718,52 @@ export default function Dashboard({ activeView }: { activeView: 'playlists' | 'c
                     <PaneEmpty error={channelPoolSourcesError} onRetry={refetchChannelPoolSources} text="No channel sources yet" />
                   )}
                 </nav>
+
+                {mosaicPlugin.enabled && (
+                  <div className="mt-3 pt-3 border-t border-outline-variant/60">
+                    <div className={`flex items-center ${touchRows ? 'h-12' : 'h-9'} pl-5 pr-3`}>
+                      <p className="flex-1 text-title-sm text-on-surface-variant">Plugins</p>
+                    </div>
+                    <nav className="space-y-0.5">
+                      <div className={`nav-item md-btn ${isMosaicsSelected ? 'nav-item-on' : ''}`}>
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => { setActiveChannelPoolSourceId(MOSAICS_SOURCE_ID); closeDrawerIfFloating(); }}
+                          onKeyDown={(e) => {
+                            if (e.target !== e.currentTarget) return;
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setActiveChannelPoolSourceId(MOSAICS_SOURCE_ID);
+                              closeDrawerIfFloating();
+                            }
+                          }}
+                          className={`flex-1 min-w-0 flex items-center gap-3 ${touchRows ? 'h-16' : 'h-14'} pl-5 pr-4 cursor-pointer`}
+                        >
+                          {!mosaicPlugin.loading && !mosaicPlugin.companionReachable ? (
+                            <span className="shrink-0 flex" title="m3u4me-mosaic companion is offline">
+                              <Icon name="warning" className="text-[24px] text-error" />
+                            </span>
+                          ) : (
+                            <Icon name="grid_view" className={listIconClass} />
+                          )}
+                          <span className="flex-1 min-w-0 flex flex-col">
+                            <span className={`truncate ${isMosaicsSelected ? 'font-semibold' : 'text-on-surface'}`}>Mosaics</span>
+                            <span className="flex items-center gap-1.5 text-label-sm font-normal opacity-80 whitespace-nowrap overflow-hidden">
+                              <span>{mosaicPlugin.mosaics.length} mosaic{mosaicPlugin.mosaics.length === 1 ? '' : 's'}</span>
+                              {mosaicPlugin.activeStreams.length > 0 && (
+                                <>
+                                  <span>·</span>
+                                  <span className="text-primary font-medium">{mosaicPlugin.activeStreams.length} live</span>
+                                </>
+                              )}
+                            </span>
+                          </span>
+                        </div>
+                      </div>
+                    </nav>
+                  </div>
+                )}
               </>
             ) : (
               <>
@@ -777,7 +840,18 @@ export default function Dashboard({ activeView }: { activeView: 'playlists' | 'c
           ) : activeView === 'channels' ? (
             <div className="flex-1 flex overflow-hidden">
               <div className="flex-1 flex flex-col min-w-0">
-                {activeChannelPoolSourceId ? (
+                {isMosaicsSelected ? (
+                  <Suspense fallback={<div className="flex-1 flex items-center justify-center"><LoadingIndicator size={48} /></div>}>
+                    <MosaicViewer
+                      mosaics={mosaicPlugin.mosaics}
+                      companionReachable={mosaicPlugin.companionReachable}
+                      activeStreams={mosaicPlugin.activeStreams}
+                      sources={channelPoolSources}
+                      loading={mosaicPlugin.loading}
+                      onRefresh={mosaicPlugin.refetch}
+                    />
+                  </Suspense>
+                ) : activeChannelPoolSourceId ? (
                   <ChannelPoolViewer
                     sourceId={activeChannelPoolSourceId}
                     source={channelPoolSources.find(s => s.id === activeChannelPoolSourceId)}
@@ -798,7 +872,7 @@ export default function Dashboard({ activeView }: { activeView: 'playlists' | 'c
                   />
                 )}
               </div>
-              <ChannelPoolUpdateLog />
+              {!isMosaicsSelected && <ChannelPoolUpdateLog />}
             </div>
           ) : (
             activeEpgSourceId ? (

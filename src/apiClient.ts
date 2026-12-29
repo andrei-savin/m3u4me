@@ -114,10 +114,123 @@ export interface SyncLogEntry {
 
 export interface AppSettings {
   defaultSyncFields: SyncFieldToggles;
+  plugins?: {
+    mosaic?: MosaicPluginSettings;
+  };
   /** False until the first-run setup is finished; making the first playlist finishes it. Only
    * the server sets it (PUT /api/settings ignores it). */
   onboardingDone: boolean;
 }
+
+// ── Stream Mosaics integration types (mirrors mosaic.ts) ──
+export const MOSAICS_SOURCE_ID = '__mosaics__';
+
+export type MosaicLayoutId =
+  | '2x1'
+  | '1x2'
+  | 'pip'
+  | '1+2-right'
+  | '3x1'
+  | '2x2'
+  | '1+3-right'
+  | '1+3-bottom'
+  | '3x2'
+  | 'custom';
+
+export type MosaicAudioMode = 'slot' | 'tracks' | 'mix' | 'mute';
+export type MosaicResolution = '540p' | '720p' | '1080p';
+export type MosaicFps = 20 | 25 | 30;
+export type MosaicHwEncoder = 'vaapi' | 'nvenc' | 'videotoolbox' | 'v4l2m2m';
+export type MosaicHwAccel = 'auto' | 'none' | MosaicHwEncoder;
+
+export interface MosaicPluginSettings {
+  enabled: boolean;
+  companionUrl: string;
+  companionSecret: string;
+  resolution: MosaicResolution;
+  fps: MosaicFps;
+  hwAccel: MosaicHwAccel;
+  maxConcurrentStreams: number;
+  idleTimeoutSeconds: number;
+}
+
+export interface MosaicSlot {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  sourceId: string;
+  poolEntryId: string;
+  snapshot: PoolSnapshot;
+  fit: 'contain' | 'cover';
+}
+
+export interface Mosaic {
+  id: string;
+  shortId: number;
+  name: string;
+  logo: string | null;
+  category: string;
+  layout: MosaicLayoutId;
+  slots: MosaicSlot[];
+  audioMode: MosaicAudioMode;
+  audioSlotIndex: number;
+  backgroundColor: string;
+  gapPx: number;
+  resolutionOverride: MosaicResolution | null;
+  fpsOverride: MosaicFps | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MosaicCompanionCapabilities {
+  ffmpegAvailable: boolean;
+  ffmpegVersion: string | null;
+  cpuCount: number;
+  hwEncoders: MosaicHwEncoder[];
+  vaapiDevice: string | null;
+  recommendedEncoder: MosaicHwEncoder | 'software' | null;
+  platform: string;
+  arch: string;
+  service: string;
+  version: string;
+  activeStreams: number;
+}
+
+export interface MosaicRuntimeStatus {
+  mosaicId: string;
+  state: 'starting' | 'running' | 'draining';
+  viewers: number;
+  encoder: MosaicHwEncoder | 'software';
+  startedAt: number;
+  offlineSlots: number[];
+  lastError: string | null;
+}
+
+export interface MosaicCompanionCheck {
+  reachable: boolean;
+  url: string | null;
+  autoDetected: boolean;
+  authRequired: boolean;
+  authError: boolean;
+  capabilities: MosaicCompanionCapabilities | null;
+  error: string | null;
+}
+
+export interface MosaicListItem extends Mosaic {
+  playlistCount: number;
+  missingSlots: number[];
+  runtime: MosaicRuntimeStatus | null;
+}
+
+export interface MosaicsResponse {
+  mosaics: MosaicListItem[];
+  companionReachable: boolean;
+  companionUrl: string | null;
+  activeStreams: MosaicRuntimeStatus[];
+}
+
+export type MosaicDraft = Omit<Mosaic, 'id' | 'shortId' | 'createdAt' | 'updatedAt'>;
 
 export interface Channel {
   id: string;
@@ -283,6 +396,10 @@ export const epgEvents = new EventTarget();
 export const triggerEpgRefresh = () => epgEvents.dispatchEvent(new Event('refresh'));
 export const channelPoolEvents = new EventTarget();
 export const triggerChannelPoolRefresh = () => channelPoolEvents.dispatchEvent(new Event('refresh'));
+export const mosaicEvents = new EventTarget();
+export const triggerMosaicRefresh = () => mosaicEvents.dispatchEvent(new Event('refresh'));
+export const settingsEvents = new EventTarget();
+export const triggerSettingsRefresh = () => settingsEvents.dispatchEvent(new Event('refresh'));
 
 export const api = {
   getPlaylists: () => authFetch('/api/playlists').then(r => r.json()),
@@ -375,6 +492,24 @@ export const api = {
   getSettings: () => authFetch('/api/settings').then(r => r.json()) as Promise<AppSettings>,
   updateSettings: (updates: Partial<AppSettings>) =>
     authFetch('/api/settings', { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(updates) }).then(r => r.json()) as Promise<AppSettings>,
+
+  // Stream Mosaics plugin
+  getMosaicPluginStatus: (opts?: { url?: string; secret?: string; refresh?: boolean }) => {
+    const params = new URLSearchParams();
+    if (opts?.url !== undefined) params.set('url', opts.url);
+    if (opts?.secret !== undefined) params.set('secret', opts.secret);
+    if (opts?.refresh) params.set('refresh', '1');
+    const qs = params.toString();
+    return authFetch(`/api/plugins/mosaic/status${qs ? '?' + qs : ''}`).then(r => r.json()) as Promise<MosaicCompanionCheck>;
+  },
+  getMosaics: () => authFetch('/api/mosaics').then(r => r.json()) as Promise<MosaicsResponse>,
+  createMosaic: (data: MosaicDraft) =>
+    authFetch('/api/mosaics', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }).then(r => r.json()) as Promise<Mosaic>,
+  updateMosaic: (id: string, data: MosaicDraft) =>
+    authFetch(`/api/mosaics/${id}`, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data) }).then(r => r.json()) as Promise<Mosaic>,
+  deleteMosaic: (id: string) => authFetch(`/api/mosaics/${id}`, { method: 'DELETE' }),
+  stopMosaic: (id: string) => authFetch(`/api/mosaics/${id}/stop`, { method: 'POST' }).then(r => r.json()),
+  stopAllMosaics: () => authFetch('/api/mosaics/stop-all', { method: 'POST' }).then(r => r.json()),
 
   // Backup & restore
   downloadBackup: () => authFetch('/api/backup').then(r => r.blob()),
@@ -595,4 +730,56 @@ export function useStats() {
   }, [fetchStats]);
 
   return { stats, loading, error, refetch: fetchStats };
+}
+
+/** Tracks whether the Stream Mosaics plugin is enabled and, only while enabled, its saved
+ * mosaics and live companion status. When disabled, never hits /api/mosaics. */
+export function useMosaicPlugin() {
+  const [enabled, setEnabled] = useState(false);
+  const [settings, setSettings] = useState<MosaicPluginSettings | null>(null);
+  const [data, setData] = useState<MosaicsResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const fetchAll = useCallback(async () => {
+    try {
+      const appSettings = await api.getSettings();
+      const mosaicSettings = appSettings.plugins?.mosaic ?? null;
+      const isEnabled = Boolean(mosaicSettings?.enabled);
+      setSettings(mosaicSettings);
+      setEnabled(isEnabled);
+      if (isEnabled) {
+        const res = await api.getMosaics();
+        setData(res);
+      } else {
+        setData(null);
+      }
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchAll();
+    settingsEvents.addEventListener('refresh', fetchAll);
+    mosaicEvents.addEventListener('refresh', fetchAll);
+    dbEvents.addEventListener('refresh', fetchAll);
+    return () => {
+      settingsEvents.removeEventListener('refresh', fetchAll);
+      mosaicEvents.removeEventListener('refresh', fetchAll);
+      dbEvents.removeEventListener('refresh', fetchAll);
+    };
+  }, [fetchAll]);
+
+  return {
+    enabled,
+    settings,
+    mosaics: data?.mosaics ?? [],
+    companionReachable: data?.companionReachable ?? false,
+    companionUrl: data?.companionUrl ?? null,
+    activeStreams: data?.activeStreams ?? [],
+    loading,
+    refetch: fetchAll,
+  };
 }

@@ -10,6 +10,7 @@ This page lists common problems and how to fix them. Find yours in the list belo
 - [My TV app doesn't show my changes](#my-tv-app-doesnt-show-my-changes)
 - [The TV guide is empty in my TV app](#the-tv-guide-is-empty-in-my-tv-app)
 - [A source says the download failed](#a-source-says-the-download-failed)
+- [My stream mosaic won't play or stutters](#my-stream-mosaic-wont-play-or-stutters)
 - [A channel shows "Source lost"](#a-channel-shows-source-lost)
 - [The TV guide is empty in m3u4me](#the-tv-guide-is-empty-in-m3u4me)
 - [I forgot my password](#i-forgot-my-password)
@@ -69,6 +70,13 @@ When a source can't download, m3u4me shows the reason on the source and tries ag
 > **Trying another user agent:** edit the source and open **User agent (optional)**. Pick an app like TiviMate or VLC, save, and the source downloads again straight away. Some providers only allow the apps they support.
 
 Your channels stay as they were while a source can't download. Nothing is deleted because of a failed download.
+
+## My stream mosaic won't play or stutters
+
+- **Check the companion.** Open **Settings → Plugins → Stream mosaics** and make sure it says **Connected** with FFmpeg ready. If you installed with PM2 or `install.sh` on a shared server where port 8085 is already taken, `m3u4me-mosaic` picks a free port automatically and shares it through `data/mosaic-endpoint.json` — make sure you start it from your m3u4me folder.
+- **Provider connection limits.** A 4-channel mosaic opens 4 streams at once. If all 4 channels come from a provider that only allows 1 or 2 connections at a time, tiles will fail or freeze. Mix channels from different sources, or use fewer tiles.
+- **Slow CPU or Raspberry Pi.** Lower **Default output quality** to **Lite (540p)** and **20 fps** in **Settings → Plugins**, and keep **Max active mosaics** at **1**. If your server has an Intel or AMD GPU, passing `/dev/dri:/dev/dri` to `m3u4me-mosaic` in Docker cuts CPU usage dramatically.
+- **Another mosaic is already running.** By default m3u4me only encodes 1 mosaic at a time to protect small servers. Stop the running mosaic in **Sources → Mosaics**, or raise **Max active mosaics** in Settings.
 
 ## A channel shows "Source lost"
 

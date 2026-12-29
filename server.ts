@@ -7,6 +7,19 @@ import crypto from "crypto";
 import { createGunzip } from "zlib";
 import { Readable, pipeline } from "stream";
 import { XMLParser } from "fast-xml-parser";
+import {
+  DEFAULT_MOSAIC_SETTINGS,
+  normalizeMosaicSettings,
+  parseMosaicShortId,
+  resolveMosaicStreamUrlForRequest,
+  resolveMosaicSlots,
+  discoverCompanion,
+  clearCompanionDiscoveryCache,
+  stopCompanionStreams,
+  registerMosaicApiRoutes,
+  registerMosaicStreamRoute,
+} from "./mosaic.ts";
+import type { Mosaic, MosaicPluginSettings, MosaicRouteDeps } from "./mosaic.ts";
 const DATA_DIR = path.join(process.cwd(), "data");
 if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -202,6 +215,10 @@ interface SyncLogEntry {
 interface AppSettings {
   // Which fields "Keep in sync with source" syncs when the user doesn't pick custom ones.
   defaultSyncFields: SyncFieldToggles;
+  // Optional built-in integrations (all disabled by default so unused ones cost nothing).
+  plugins?: {
+    mosaic?: MosaicPluginSettings;
+  };
   // False until the first-run setup (Onboarding.tsx) is finished, which happens when the first
   // playlist is made (see POST /api/playlists) or a backup with playlists is restored.
   // Absent in databases from before onboarding existed; readDb() fills it in.
@@ -212,6 +229,9 @@ interface AppSettings {
 // and a default here would hide that they don't.
 const DEFAULT_SETTINGS: Omit<AppSettings, 'onboardingDone'> = {
   defaultSyncFields: { url: true, name: true, logo: true, tvgId: true },
+  plugins: {
+    mosaic: { ...DEFAULT_MOSAIC_SETTINGS },
+  },
 };
 
 // What db.json holds, and what readDb() returns. Each source's channels and the source update
@@ -221,12 +241,25 @@ interface Database {
   channels: Channel[];
   epgSources: EpgSource[];
   channelPoolSources: ChannelPoolSource[];
+  mosaics: Mosaic[];
   syncLogs: SyncLogEntry[];
   settings: AppSettings;
 }
 
 function emptyDb(): Database {
-  return { playlists: [], channels: [], epgSources: [], channelPoolSources: [], syncLogs: [], settings: { ...DEFAULT_SETTINGS, onboardingDone: false } };
+  return {
+    playlists: [],
+    channels: [],
+    epgSources: [],
+    channelPoolSources: [],
+    mosaics: [],
+    syncLogs: [],
+    settings: {
+      defaultSyncFields: { ...DEFAULT_SETTINGS.defaultSyncFields },
+      plugins: { mosaic: { ...DEFAULT_MOSAIC_SETTINGS } },
+      onboardingDone: false,
+    },
+  };
 }
 
 // ── Where the data lives ─────────────────────────────────────────────────
@@ -381,11 +414,15 @@ function shareRepeatedText(entries: ChannelPoolEntry[], sourceId: string): Chann
 function withDefaults(parsed: any): Database {
   if (!parsed.epgSources) parsed.epgSources = [];
   if (!parsed.channelPoolSources) parsed.channelPoolSources = [];
+  if (!parsed.mosaics) parsed.mosaics = [];
   if (!parsed.syncLogs) parsed.syncLogs = [];
   parsed.settings = {
     ...DEFAULT_SETTINGS,
     ...(parsed.settings || {}),
     defaultSyncFields: { ...DEFAULT_SETTINGS.defaultSyncFields, ...(parsed.settings?.defaultSyncFields || {}) },
+    plugins: {
+      mosaic: normalizeMosaicSettings(parsed.settings?.plugins?.mosaic, DEFAULT_MOSAIC_SETTINGS),
+    },
     // A database from before onboarding existed counts as set up once it has anything in it,
     // so people updating m3u4me never get the welcome screens. New installs start with an
     // explicit false (emptyDb), so this guess only applies to those older databases.
@@ -1836,13 +1873,17 @@ function formatRecoveryKey(key: string): string {
   return key.match(/.{1,4}/g)!.join('-');
 }
 
-// Assign shortIds to any playlists that pre-date this feature
+// Assign shortIds to any playlists or mosaics that pre-date this field
 function migrateShortIds() {
   const db = readDb();
   let max = Math.max(0, ...db.playlists.map(p => p.shortId || 0));
   let changed = false;
   for (const pl of db.playlists) {
     if (!pl.shortId) { pl.shortId = ++max; changed = true; }
+  }
+  let maxMosaic = Math.max(0, ...db.mosaics.map(m => m.shortId || 0));
+  for (const m of db.mosaics) {
+    if (!m.shortId) { m.shortId = ++maxMosaic; changed = true; }
   }
   if (changed) writeDb(db);
 }
@@ -1890,7 +1931,7 @@ function escapeCData(value: string): string {
   return value.replace(/]]>/g, "]]]]><![CDATA[>");
 }
 
-function serveM3U(playlist: Playlist, db: Database, res: any) {
+function serveM3U(playlist: Playlist, db: Database, req: express.Request, res: any) {
   // `playlist` is the same object reference held in db.playlists (both callers get it via
   // .find()), so mutating it here mutates the array entry too — writeDb() below persists it.
   playlist.lastDownloadedAt = Date.now();
@@ -1922,7 +1963,8 @@ function serveM3U(playlist: Playlist, db: Database, res: any) {
     extinf += `,${stripM3uNewlines(ch.name || 'Unnamed')}\n`;
     if (referrer) extinf += `#EXTVLCOPT:http-referrer=${referrer}\n`;
     if (userAgent) extinf += `#EXTVLCOPT:http-user-agent=${userAgent}\n`;
-    extinf += `${stripM3uNewlines(ch.url)}\n`;
+    const resolvedUrl = resolveMosaicStreamUrlForRequest(ch.url, req);
+    extinf += `${stripM3uNewlines(resolvedUrl)}\n`;
     m3u += extinf;
   });
   res.send(m3u);
@@ -3000,19 +3042,44 @@ async function startServer() {
     }
   };
 
+  const mosaicDeps: MosaicRouteDeps = {
+    dataDir: DATA_DIR,
+    readDb,
+    writeDb,
+    getPoolEntries: (sourceId: string) => channelPoolCache.get(sourceId) || [],
+  };
+
   app.get("/api/settings", (_req, res) => {
     res.json(readDb().settings);
   });
 
   app.put("/api/settings", (req, res) => {
     const db = readDb();
+    const prevMosaic = normalizeMosaicSettings(db.settings.plugins?.mosaic, DEFAULT_MOSAIC_SETTINGS);
+    const nextMosaic = req.body.plugins?.mosaic !== undefined
+      ? normalizeMosaicSettings(req.body.plugins.mosaic, prevMosaic)
+      : prevMosaic;
+
     db.settings = {
       ...db.settings,
       defaultSyncFields: normalizeSyncToggles(req.body.defaultSyncFields, db.settings.defaultSyncFields),
+      plugins: {
+        ...db.settings.plugins,
+        mosaic: nextMosaic,
+      },
     };
     writeDb(db);
+
+    if (prevMosaic.companionUrl !== nextMosaic.companionUrl || prevMosaic.companionSecret !== nextMosaic.companionSecret) {
+      clearCompanionDiscoveryCache();
+    }
+    if (prevMosaic.enabled && !nextMosaic.enabled) {
+      stopCompanionStreams(prevMosaic, DATA_DIR).catch(() => {});
+    }
     res.json(db.settings);
   });
+
+  registerMosaicApiRoutes(app, mosaicDeps);
 
   // ── Backup & restore ─────────────────────────────────────────────────
   // A backup is the whole database (playlists, channels, sources with their saved channels, logs
@@ -3044,7 +3111,7 @@ async function startServer() {
     // Every m3u4me database ever made has playlists and channels. The other lists arrived in
     // later versions, so an older backup may not have them (readDb() fills them in), but any
     // that are there must be lists.
-    const optionalLists = ['epgSources', 'channelPoolSources', 'channelPoolEntries', 'channelPoolChangeLogs', 'syncLogs'];
+    const optionalLists = ['epgSources', 'channelPoolSources', 'channelPoolEntries', 'channelPoolChangeLogs', 'mosaics', 'syncLogs'];
     const looksRight = backup && typeof backup === 'object' && !Array.isArray(backup)
       && Array.isArray(backup.playlists) && Array.isArray(backup.channels)
       && optionalLists.every(key => backup[key] === undefined || Array.isArray(backup[key]));
@@ -3301,38 +3368,64 @@ async function startServer() {
     const { channels } = req.body as { channels: { id: string; url: string; referrer?: string; userAgent?: string }[] };
     if (!Array.isArray(channels)) return res.status(400).json({ error: 'Invalid input' });
     const TIMEOUT_MS = 8000;
+    const probeHttpUrl = async (url: string, referrer?: string | null, userAgent?: string | null): Promise<{ ok: boolean; code: number | null; timeout?: boolean }> => {
+      const headers: Record<string, string> = {};
+      if (referrer) headers['Referer'] = referrer;
+      if (userAgent) headers['User-Agent'] = userAgent;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+      try {
+        const r = await fetch(url, { method: 'HEAD', headers, signal: controller.signal });
+        clearTimeout(timer);
+        return { ok: r.status < 400, code: r.status };
+      } catch (e: any) {
+        clearTimeout(timer);
+        if (e.name === 'AbortError') return { ok: false, code: null, timeout: true };
+        // Some servers reject HEAD — try a GET that we abort immediately after headers
+        const c2 = new AbortController();
+        const t2 = setTimeout(() => c2.abort(), TIMEOUT_MS);
+        try {
+          const r2 = await fetch(url, { method: 'GET', headers, signal: c2.signal });
+          clearTimeout(t2);
+          c2.abort();
+          return { ok: r2.status < 400, code: r2.status };
+        } catch (e2: any) {
+          clearTimeout(t2);
+          if (e2.name === 'AbortError') return { ok: false, code: null, timeout: true };
+          return { ok: false, code: null };
+        }
+      }
+    };
+
     const results = await Promise.all(
       channels.map(async (channel) => {
         const { id, url, referrer, userAgent } = channel || {};
         if (!url || typeof url !== 'string') return { id, ok: false, code: null, skipped: true };
-        if (!/^https?:\/\//i.test(url)) return { id, ok: false, code: null, skipped: true };
-        // Sent like a player would, so channels whose provider needs them don't show as offline.
-        const headers: Record<string, string> = {};
-        if (referrer) headers['Referer'] = referrer;
-        if (userAgent) headers['User-Agent'] = userAgent;
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-        try {
-          const r = await fetch(url, { method: 'HEAD', headers, signal: controller.signal });
-          clearTimeout(timer);
-          return { id, ok: r.status < 400, code: r.status };
-        } catch (e: any) {
-          clearTimeout(timer);
-          if (e.name === 'AbortError') return { id, ok: false, code: null, timeout: true };
-          // Some servers reject HEAD — try a GET that we abort immediately after headers
-          const c2 = new AbortController();
-          const t2 = setTimeout(() => c2.abort(), TIMEOUT_MS);
-          try {
-            const r2 = await fetch(url, { method: 'GET', headers, signal: c2.signal });
-            clearTimeout(t2);
-            c2.abort();
-            return { id, ok: r2.status < 400, code: r2.status };
-          } catch (e2: any) {
-            clearTimeout(t2);
-            if (e2.name === 'AbortError') return { id, ok: false, code: null, timeout: true };
-            return { id, ok: false, code: null };
-          }
+
+        // Mosaic links (/mosaic/:shortId.ts) check companion reachability + their underlying
+        // source streams instead of spawning FFmpeg just for a health check.
+        const mosaicShortId = parseMosaicShortId(url);
+        if (mosaicShortId !== null) {
+          const db = readDb();
+          const mSettings = normalizeMosaicSettings(db.settings.plugins?.mosaic, DEFAULT_MOSAIC_SETTINGS);
+          if (!mSettings.enabled) return { id, ok: false, code: 503 };
+          const mosaic = db.mosaics.find(m => m.shortId === mosaicShortId);
+          if (!mosaic) return { id, ok: false, code: 404 };
+          const companion = await discoverCompanion(mSettings, DATA_DIR);
+          if (!companion) return { id, ok: false, code: 503 };
+          const { resolved } = resolveMosaicSlots(mosaic, mosaicDeps);
+          const checks = await Promise.all(
+            resolved
+              .filter(s => /^https?:\/\//i.test(s.url))
+              .map(s => probeHttpUrl(s.url, s.httpReferrer, s.httpUserAgent))
+          );
+          const anyOk = checks.length === 0 || checks.some(c => c.ok);
+          return { id, ok: anyOk, code: anyOk ? 200 : (checks[0]?.code ?? null) };
         }
+
+        if (!/^https?:\/\//i.test(url)) return { id, ok: false, code: null, skipped: true };
+        const result = await probeHttpUrl(url, referrer, userAgent);
+        return { id, ...result };
       })
     );
     res.json({ results });
@@ -3367,20 +3460,40 @@ async function startServer() {
         isHidden: c.isHidden,
       }));
 
-    const channelPoolResults = allPoolEntries()
-      .filter(e => matches(e.name, e.url, e.tvgId))
-      .slice(0, 50)
-      .map(e => ({
-        kind: "channelPool",
-        id: e.id,
-        containerId: e.sourceId,
-        containerName: db.channelPoolSources.find(s => s.id === e.sourceId)?.name ?? '',
-        category: e.category,
-        name: e.name,
-        url: e.url,
-        tvgId: e.tvgId,
-        logo: e.logo,
-      }));
+    const mosaicResults = db.settings.plugins?.mosaic?.enabled
+      ? db.mosaics
+          .filter(m => matches(m.name, `/mosaic/${m.shortId}.ts`, ...m.slots.map(s => s.snapshot.name)))
+          .slice(0, 50)
+          .map(m => ({
+            kind: "channelPool",
+            id: m.id,
+            containerId: "__mosaics__",
+            containerName: "Mosaics",
+            category: m.category || "Mosaics",
+            name: m.name,
+            url: `/mosaic/${m.shortId}.ts`,
+            tvgId: null,
+            logo: m.logo,
+          }))
+      : [];
+
+    const channelPoolResults = [
+      ...mosaicResults,
+      ...allPoolEntries()
+        .filter(e => matches(e.name, e.url, e.tvgId))
+        .slice(0, Math.max(0, 50 - mosaicResults.length))
+        .map(e => ({
+          kind: "channelPool",
+          id: e.id,
+          containerId: e.sourceId,
+          containerName: db.channelPoolSources.find(s => s.id === e.sourceId)?.name ?? '',
+          category: e.category,
+          name: e.name,
+          url: e.url,
+          tvgId: e.tvgId,
+          logo: e.logo,
+        })),
+    ];
 
     // Walks every guide's channel list the same way /api/epg/tvg-ids does — including its trick of returning
     // as soon as the cap is hit instead of scanning every remaining source.
@@ -3413,7 +3526,7 @@ async function startServer() {
     const db = readDb();
     const playlist = db.playlists.find(p => p.exportId === req.params.exportId);
     if (!playlist) return res.status(404).send("Playlist not found");
-    serveM3U(playlist, db, res);
+    serveM3U(playlist, db, req, res);
   });
 
   // EPG XMLTV Server
@@ -3465,13 +3578,16 @@ async function startServer() {
     res.end(`</tv>`);
   });
 
+  // Public on-demand stream mosaic route: /mosaic/1.ts  /mosaic/2.ts …
+  registerMosaicStreamRoute(app, mosaicDeps);
+
   // Short numeric URL: /1  /2  /3 …
   app.get(/^\/(\d+)$/, (req, res) => {
     const shortId = parseInt(req.params[0], 10);
     const db = readDb();
     const playlist = db.playlists.find(p => p.shortId === shortId);
     if (!playlist) return res.status(404).send("Playlist not found");
-    serveM3U(playlist, db, res);
+    serveM3U(playlist, db, req, res);
   });
 
   // Vite middleware for development

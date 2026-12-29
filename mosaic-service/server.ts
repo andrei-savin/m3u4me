@@ -1,0 +1,961 @@
+/**
+ * m3u4me-mosaic — stateless on-demand stream mosaic companion service.
+ *
+ * Kept separate from m3u4me so installations that never use mosaics don't carry FFmpeg,
+ * hardware-acceleration drivers, or transcoding memory overhead. Uses only Node.js built-ins
+ * (Node 22.18+ native TypeScript type stripping) — zero npm dependencies.
+ */
+import http from "node:http";
+import { spawn, execFileSync } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import os from "node:os";
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+
+// ── Configuration ────────────────────────────────────────────────────────────
+
+const DEFAULT_PORT = 8085;
+const FALLBACK_PORT_END = 8099;
+const STARTUP_TIMEOUT_MS = 20_000;
+const PROBE_TIMEOUT_MS = 3_000;
+const MAX_RING_BUFFER_BYTES = 1_500_000; // ~1.5 MB (~3-5 s of 720p TS) for fast late-joiner lock
+const MAX_CLIENT_BUFFER_BYTES = 4 * 1024 * 1024; // drop stalled clients before RAM grows
+const TS_PACKET_SIZE = 188;
+const TS_SYNC_BYTE = 0x47;
+
+const EXPLICIT_PORT = process.env.MOSAIC_PORT || process.env.PORT || "";
+const BIND_HOST = process.env.MOSAIC_HOST || "127.0.0.1";
+const SECRET = (process.env.MOSAIC_SECRET || "").trim();
+const ENDPOINT_FILE_OVERRIDE = process.env.MOSAIC_ENDPOINT_FILE || "";
+const DISABLE_ENDPOINT_FILE = process.env.MOSAIC_DISABLE_ENDPOINT_FILE === "1";
+
+function readVersion(): string {
+  try {
+    const pkgPath = path.resolve(process.cwd(), "package.json");
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
+    return typeof pkg.version === "string" ? pkg.version : "0.0.0";
+  } catch {
+    return process.env.MOSAIC_VERSION || "1.0.0";
+  }
+}
+
+const SERVICE_VERSION = readVersion();
+
+// ── Types ────────────────────────────────────────────────────────────────────
+
+type HwEncoder = "vaapi" | "nvenc" | "videotoolbox" | "v4l2m2m";
+type HwAccelPreference = "auto" | "none" | HwEncoder;
+type AudioMode = "slot" | "tracks" | "mix" | "mute";
+
+interface ResolvedTileSpec {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  url: string;
+  name: string;
+  fit: "contain" | "cover";
+  httpReferrer?: string | null;
+  httpUserAgent?: string | null;
+}
+
+interface StreamRequestSpec {
+  specHash: string;
+  name: string;
+  width: number;
+  height: number;
+  fps: number;
+  videoBitrateKbps: number;
+  hwAccel: HwAccelPreference;
+  audioMode: AudioMode;
+  audioSlotIndex: number;
+  backgroundColor: string;
+  idleTimeoutSeconds: number;
+  maxConcurrentStreams: number;
+  tiles: ResolvedTileSpec[];
+}
+
+interface Capabilities {
+  ffmpegAvailable: boolean;
+  ffmpegVersion: string | null;
+  cpuCount: number;
+  hwEncoders: HwEncoder[];
+  vaapiDevice: string | null;
+  recommendedEncoder: HwEncoder | "software" | null;
+  platform: string;
+  arch: string;
+}
+
+interface ActiveStreamStatus {
+  mosaicId: string;
+  state: "starting" | "running" | "draining";
+  viewers: number;
+  encoder: HwEncoder | "software";
+  startedAt: number;
+  offlineSlots: number[];
+  lastError: string | null;
+}
+
+// ── FFmpeg & hardware acceleration probe ─────────────────────────────────────
+
+function findWritableVaapiDevice(): string | null {
+  try {
+    const entries = fs.readdirSync("/dev/dri").filter(n => n.startsWith("renderD")).sort();
+    for (const name of entries) {
+      const full = path.join("/dev/dri", name);
+      try {
+        fs.accessSync(full, fs.constants.R_OK | fs.constants.W_OK);
+        return full;
+      } catch {
+        // Not accessible by this user; keep checking other render nodes.
+      }
+    }
+  } catch {
+    // /dev/dri absent (macOS, container without GPU passthrough, etc.)
+  }
+  return null;
+}
+
+function probeCapabilities(): Capabilities {
+  const cpuCount = Math.max(1, os.cpus().length);
+  const base: Capabilities = {
+    ffmpegAvailable: false,
+    ffmpegVersion: null,
+    cpuCount,
+    hwEncoders: [],
+    vaapiDevice: null,
+    recommendedEncoder: null,
+    platform: process.platform,
+    arch: process.arch,
+  };
+
+  try {
+    const verOut = execFileSync("ffmpeg", ["-version"], { encoding: "utf-8", timeout: 5000, stdio: ["ignore", "pipe", "pipe"] });
+    const firstLine = verOut.split("\n")[0] || "";
+    const match = firstLine.match(/ffmpeg version\s+([^\s]+)/i);
+    base.ffmpegAvailable = true;
+    base.ffmpegVersion = match ? match[1] : firstLine.trim();
+  } catch {
+    return base;
+  }
+
+  let encodersOut = "";
+  try {
+    encodersOut = execFileSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf-8", timeout: 5000, stdio: ["ignore", "pipe", "pipe"] });
+  } catch {
+    return base;
+  }
+
+  const hasEncoder = (name: string) => new RegExp(`\\b${name}\\b`).test(encodersOut);
+  const vaapiDevice = findWritableVaapiDevice();
+  if (vaapiDevice && hasEncoder("h264_vaapi")) {
+    base.hwEncoders.push("vaapi");
+    base.vaapiDevice = vaapiDevice;
+  }
+  if (process.platform === "darwin" && hasEncoder("h264_videotoolbox")) {
+    base.hwEncoders.push("videotoolbox");
+  }
+  if (hasEncoder("h264_nvenc") && (fs.existsSync("/dev/nvidia0") || fs.existsSync("/dev/nvidiactl"))) {
+    base.hwEncoders.push("nvenc");
+  }
+  if (hasEncoder("h264_v4l2m2m") && fs.existsSync("/dev/video11")) {
+    base.hwEncoders.push("v4l2m2m");
+  }
+
+  if (base.hwEncoders.length > 0) {
+    base.recommendedEncoder = base.hwEncoders[0];
+  } else if (hasEncoder("libx264")) {
+    base.recommendedEncoder = "software";
+  }
+
+  return base;
+}
+
+let cachedCapabilities: Capabilities | null = null;
+function getCapabilities(refresh = false): Capabilities {
+  if (!cachedCapabilities || refresh) cachedCapabilities = probeCapabilities();
+  return cachedCapabilities;
+}
+
+// ── Geometry, color & FFmpeg argument builder ────────────────────────────────
+
+function sanitizeHexColor(raw: string | undefined): string {
+  const s = (raw || "#000000").trim();
+  return /^#[0-9a-fA-F]{6}$/.test(s) ? `0x${s.slice(1)}` : "0x000000";
+}
+
+function sanitizeHeaderValue(value: string): string {
+  return value.replace(/[\r\n]+/g, " ").trim();
+}
+
+function tilesOverlap(tiles: ResolvedTileSpec[]): boolean {
+  for (let i = 0; i < tiles.length; i++) {
+    for (let j = i + 1; j < tiles.length; j++) {
+      const a = tiles[i];
+      const b = tiles[j];
+      if (a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function resolveEncoder(pref: HwAccelPreference, caps: Capabilities): HwEncoder | "software" {
+  if (pref === "none") return "software";
+  if (pref === "auto") return caps.recommendedEncoder || "software";
+  if (caps.hwEncoders.includes(pref)) return pref;
+  return "software";
+}
+
+/**
+ * Quick non-blocking reachability check so a single dead channel doesn't stall the whole
+ * mosaic. Only marks a tile offline when SOME tiles are reachable and this one clearly
+ * failed (connection refused, DNS error, timeout, 404/410/5xx). If every tile fails the
+ * probe (e.g. a provider that blocks HEAD/short GETs), returns an empty set so FFmpeg still
+ * attempts all of them normally.
+ */
+async function detectOfflineSlots(tiles: ResolvedTileSpec[]): Promise<Set<number>> {
+  const results = await Promise.all(
+    tiles.map(async (tile, idx) => {
+      if (!/^https?:\/\//i.test(tile.url)) return { idx, ok: true };
+      const headers: Record<string, string> = {};
+      if (tile.httpReferrer) headers["Referer"] = sanitizeHeaderValue(tile.httpReferrer);
+      if (tile.httpUserAgent) headers["User-Agent"] = sanitizeHeaderValue(tile.httpUserAgent);
+
+      const tryFetch = async (method: "HEAD" | "GET") => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
+        try {
+          const r = await fetch(tile.url, { method, headers, signal: controller.signal });
+          clearTimeout(timer);
+          if (method === "GET") controller.abort();
+          // 405/403 on HEAD is common on IPTV servers; let GET decide.
+          if (method === "HEAD" && (r.status === 405 || r.status === 403 || r.status === 400)) return null;
+          return r.status < 400;
+        } catch {
+          clearTimeout(timer);
+          return false;
+        }
+      };
+
+      const head = await tryFetch("HEAD");
+      if (head === true) return { idx, ok: true };
+      if (head === false) {
+        const get = await tryFetch("GET");
+        return { idx, ok: Boolean(get) };
+      }
+      const get = await tryFetch("GET");
+      return { idx, ok: Boolean(get) };
+    })
+  );
+
+  const onlineCount = results.filter(r => r.ok).length;
+  if (onlineCount === 0) return new Set();
+  return new Set(results.filter(r => !r.ok).map(r => r.idx));
+}
+
+function buildFfmpegArgs(
+  spec: StreamRequestSpec,
+  encoder: HwEncoder | "software",
+  caps: Capabilities,
+  offlineSlots: Set<number>
+): string[] {
+  const args: string[] = ["-hide_banner", "-loglevel", "warning", "-nostdin"];
+  const bg = sanitizeHexColor(spec.backgroundColor);
+
+  if (encoder === "vaapi" && caps.vaapiDevice) {
+    args.push("-vaapi_device", caps.vaapiDevice);
+  }
+
+  // Inputs: live streams get reconnect flags, bounded probe size, and 1 decoder thread each
+  // so 4 inputs on a 2-core box don't spawn 32 decoder threads. Offline slots become a tiny
+  // synthetic dark frame source so the remaining tiles keep playing smoothly.
+  for (let i = 0; i < spec.tiles.length; i++) {
+    const tile = spec.tiles[i];
+    if (offlineSlots.has(i)) {
+      args.push("-f", "lavfi", "-i", `color=c=${bg}:s=${tile.w}x${tile.h}:r=${spec.fps}`);
+      continue;
+    }
+    if (/^https?:\/\//i.test(tile.url)) {
+      args.push("-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5", "-rw_timeout", "10000000");
+      if (tile.httpUserAgent) {
+        args.push("-user_agent", sanitizeHeaderValue(tile.httpUserAgent));
+      }
+      if (tile.httpReferrer) {
+        args.push("-headers", `Referer: ${sanitizeHeaderValue(tile.httpReferrer)}\r\n`);
+      }
+    }
+    args.push(
+      "-fflags", "+genpts+discardcorrupt",
+      "-analyzeduration", "2000000",
+      "-probesize", "2000000",
+      "-threads", "1",
+      "-i", tile.url
+    );
+  }
+
+  // Build video filtergraph: normalize fps, SAR and PTS per input, then composite.
+  const filters: string[] = [];
+  for (let i = 0; i < spec.tiles.length; i++) {
+    const t = spec.tiles[i];
+    if (offlineSlots.has(i)) {
+      filters.push(`[${i}:v]setsar=1,setpts=PTS-STARTPTS[v${i}]`);
+    } else if (t.fit === "cover") {
+      filters.push(
+        `[${i}:v]fps=${spec.fps},scale=${t.w}:${t.h}:force_original_aspect_ratio=increase:flags=fast_bilinear,crop=${t.w}:${t.h},setsar=1,setpts=PTS-STARTPTS[v${i}]`
+      );
+    } else {
+      filters.push(
+        `[${i}:v]fps=${spec.fps},scale=${t.w}:${t.h}:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=${t.w}:${t.h}:(ow-iw)/2:(oh-ih)/2:color=${bg},setsar=1,setpts=PTS-STARTPTS[v${i}]`
+      );
+    }
+  }
+
+  const useOverlay = tilesOverlap(spec.tiles);
+  let composedLabel = "vcomp";
+  if (useOverlay) {
+    filters.push(`color=c=${bg}:s=${spec.width}x${spec.height}:r=${spec.fps}[base0]`);
+    for (let i = 0; i < spec.tiles.length; i++) {
+      const t = spec.tiles[i];
+      const next = i === spec.tiles.length - 1 ? composedLabel : `base${i + 1}`;
+      filters.push(`[base${i}][v${i}]overlay=x=${t.x}:y=${t.y}:shortest=0:eof_action=pass[${next}]`);
+    }
+  } else {
+    // Non-overlapping layouts use single-pass xstack, then pad to the full canvas if tiles
+    // don't cover every edge pixel (e.g. a sparse custom snap-to-grid layout).
+    const inputs = spec.tiles.map((_, i) => `[v${i}]`).join("");
+    const layout = spec.tiles.map(t => `${t.x}_${t.y}`).join("|");
+    filters.push(`${inputs}xstack=inputs=${spec.tiles.length}:layout=${layout}:fill=${bg}:shortest=0[xraw]`);
+    filters.push(`[xraw]pad=${spec.width}:${spec.height}:0:0:color=${bg}[${composedLabel}]`);
+  }
+
+  // Pixel format conversion for the chosen encoder.
+  if (encoder === "vaapi") {
+    filters.push(`[${composedLabel}]format=nv12,hwupload[vout]`);
+    composedLabel = "vout";
+  } else {
+    filters.push(`[${composedLabel}]format=yuv420p[vout]`);
+    composedLabel = "vout";
+  }
+
+  // Audio handling:
+  // - 'slot': single selected channel
+  // - 'tracks': every live channel mapped as its own switchable MPEG-TS audio track (preferred slot first!)
+  // - 'mix': blends live channels via amix
+  // - 'mute': video only
+  const liveIndices = spec.tiles.map((_, i) => i).filter(i => !offlineSlots.has(i));
+  const preferredSlot = Math.max(0, Math.min(spec.tiles.length - 1, spec.audioSlotIndex || 0));
+  const audioMapArgs: string[] = [];
+  const audioMetaArgs: string[] = [];
+  let hasAudio = false;
+
+  if (spec.audioMode === "slot" && liveIndices.length > 0) {
+    const idx = offlineSlots.has(preferredSlot) ? liveIndices[0] : preferredSlot;
+    audioMapArgs.push("-map", `${idx}:a:0?`);
+    hasAudio = true;
+  } else if (spec.audioMode === "tracks" && liveIndices.length > 0) {
+    // Put preferred slot first so TV apps default to it, followed by the remaining slots.
+    const ordered = [
+      ...(offlineSlots.has(preferredSlot) ? [] : [preferredSlot]),
+      ...liveIndices.filter(i => i !== preferredSlot),
+    ];
+    ordered.forEach((slotIdx, trackIdx) => {
+      audioMapArgs.push("-map", `${slotIdx}:a:0?`);
+      const label = (spec.tiles[slotIdx].name || `Channel ${slotIdx + 1}`).replace(/[\r\n]+/g, " ").slice(0, 64);
+      audioMetaArgs.push(`-metadata:s:a:${trackIdx}`, `title=${label}`);
+    });
+    hasAudio = true;
+  } else if (spec.audioMode === "mix" && liveIndices.length > 0) {
+    if (liveIndices.length === 1) {
+      audioMapArgs.push("-map", `${liveIndices[0]}:a:0?`);
+    } else {
+      const aInputs = liveIndices.map(i => `[${i}:a:0]`).join("");
+      filters.push(`${aInputs}amix=inputs=${liveIndices.length}:duration=longest:dropout_transition=2:normalize=0[aout]`);
+      audioMapArgs.push("-map", "[aout]");
+    }
+    hasAudio = true;
+  }
+
+  args.push("-filter_complex", filters.join(";"));
+  args.push("-map", `[${composedLabel}]`);
+  args.push(...audioMapArgs);
+  args.push("-sn", "-dn");
+
+  // Video encoder flags tuned for low latency and low CPU usage.
+  const bitrate = Math.max(500, Math.min(12000, Math.round(spec.videoBitrateKbps || 2500)));
+  const maxrate = Math.round(bitrate * 1.2);
+  const gop = spec.fps * 2;
+
+  if (encoder === "vaapi") {
+    args.push("-c:v", "h264_vaapi", "-b:v", `${bitrate}k`, "-maxrate", `${maxrate}k`, "-bufsize", `${maxrate}k`, "-g", String(gop));
+  } else if (encoder === "nvenc") {
+    args.push("-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ull", "-zerolatency", "1", "-b:v", `${bitrate}k`, "-maxrate", `${maxrate}k`, "-bufsize", `${maxrate}k`, "-g", String(gop));
+  } else if (encoder === "videotoolbox") {
+    args.push("-c:v", "h264_videotoolbox", "-realtime", "true", "-b:v", `${bitrate}k`, "-maxrate", `${maxrate}k`, "-bufsize", `${maxrate}k`, "-g", String(gop));
+  } else if (encoder === "v4l2m2m") {
+    args.push("-c:v", "h264_v4l2m2m", "-b:v", `${bitrate}k`, "-g", String(gop));
+  } else {
+    const encThreads = Math.max(1, Math.min(caps.cpuCount, 4));
+    args.push(
+      "-c:v", "libx264",
+      "-preset", "ultrafast",
+      "-tune", "zerolatency",
+      "-profile:v", "main",
+      "-bf", "0",
+      "-threads", String(encThreads),
+      "-b:v", `${bitrate}k`,
+      "-maxrate", `${maxrate}k`,
+      "-bufsize", `${maxrate}k`,
+      "-g", String(gop)
+    );
+  }
+
+  if (hasAudio) {
+    args.push("-c:a", "aac", "-b:a", "128k", "-ac", "2", "-ar", "48000", ...audioMetaArgs);
+  } else {
+    args.push("-an");
+  }
+
+  args.push(
+    "-f", "mpegts",
+    "-mpegts_flags", "+resend_headers",
+    "-muxdelay", "0",
+    "-muxpreload", "0",
+    "pipe:1"
+  );
+
+  return args;
+}
+
+// ── On-demand MPEG-TS stream manager ─────────────────────────────────────────
+
+class MosaicStreamSession {
+  readonly mosaicId: string;
+  readonly spec: StreamRequestSpec;
+  state: "starting" | "running" | "draining" = "starting";
+  encoder: HwEncoder | "software";
+  readonly startedAt = Date.now();
+  offlineSlots: number[] = [];
+  lastError: string | null = null;
+
+  private readonly viewers = new Set<http.ServerResponse>();
+  private readonly onClosed: (mosaicId: string) => void;
+  private proc: ChildProcess | null = null;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private startupTimer: ReturnType<typeof setTimeout> | null = null;
+  private stopped = false;
+  private triedSoftwareFallback = false;
+  private receivedBytes = false;
+  private stderrTail = "";
+  // Keeps recent MPEG-TS packets aligned on 188-byte 0x47 sync boundaries so late-joining
+  // viewers lock onto video immediately without waiting for the next keyframe.
+  private ringChunks: Buffer[] = [];
+  private ringBytes = 0;
+  private remainder: Buffer = Buffer.alloc(0);
+
+  constructor(mosaicId: string, spec: StreamRequestSpec, onClosed: (id: string) => void) {
+    this.mosaicId = mosaicId;
+    this.spec = spec;
+    this.onClosed = onClosed;
+    this.encoder = resolveEncoder(spec.hwAccel, getCapabilities());
+  }
+
+  get viewerCount(): number {
+    return this.viewers.size;
+  }
+
+  status(): ActiveStreamStatus {
+    return {
+      mosaicId: this.mosaicId,
+      state: this.state,
+      viewers: this.viewers.size,
+      encoder: this.encoder,
+      startedAt: this.startedAt,
+      offlineSlots: this.offlineSlots,
+      lastError: this.lastError,
+    };
+  }
+
+  async start(): Promise<void> {
+    const caps = getCapabilities();
+    if (!caps.ffmpegAvailable) {
+      throw new Error("FFmpeg is not installed where m3u4me-mosaic is running.");
+    }
+    const offline = await detectOfflineSlots(this.spec.tiles);
+    if (this.stopped) return;
+    this.offlineSlots = [...offline].sort((a, b) => a - b);
+    this.spawnFfmpeg(this.encoder, offline);
+  }
+
+  private spawnFfmpeg(encoder: HwEncoder | "software", offline: Set<number>) {
+    if (this.stopped) return;
+    this.encoder = encoder;
+    this.receivedBytes = false;
+    this.stderrTail = "";
+    const caps = getCapabilities();
+    const args = buildFfmpegArgs(this.spec, encoder, caps, offline);
+
+    console.log(`[mosaic:${this.mosaicId}] Starting "${this.spec.name}" (${this.spec.width}x${this.spec.height}@${this.spec.fps}fps, ${encoder}, ${this.spec.tiles.length} tiles${this.offlineSlots.length ? `, ${this.offlineSlots.length} offline` : ""})`);
+
+    const proc = spawn("ffmpeg", args, { stdio: ["ignore", "pipe", "pipe"] });
+    this.proc = proc;
+
+    // Lower FFmpeg's CPU scheduling priority so it never starves m3u4me's web UI or playlists.
+    if (proc.pid) {
+      try { os.setPriority(proc.pid, 10); } catch { /* ignore if OS disallows renice */ }
+    }
+
+    if (this.startupTimer) clearTimeout(this.startupTimer);
+    this.startupTimer = setTimeout(() => {
+      if (!this.receivedBytes && !this.stopped) {
+        this.lastError = "Timed out waiting for video from the source streams.";
+        console.error(`[mosaic:${this.mosaicId}] Startup timeout — stopping FFmpeg.`);
+        this.stop("Startup timeout");
+      }
+    }, STARTUP_TIMEOUT_MS);
+
+    proc.stderr?.on("data", (chunk: Buffer) => {
+      this.stderrTail = (this.stderrTail + chunk.toString("utf-8")).slice(-2000);
+    });
+
+    proc.stdout?.on("data", (chunk: Buffer) => {
+      if (this.stopped) return;
+      if (!this.receivedBytes) {
+        this.receivedBytes = true;
+        if (this.startupTimer) { clearTimeout(this.startupTimer); this.startupTimer = null; }
+        if (this.state === "starting") this.state = this.viewers.size > 0 ? "running" : "draining";
+      }
+      this.pushRingAndFanOut(chunk);
+    });
+
+    proc.on("error", (err) => {
+      console.error(`[mosaic:${this.mosaicId}] FFmpeg spawn error:`, err.message);
+      this.lastError = err.message;
+      this.stop("Spawn error");
+    });
+
+    proc.on("close", (code, signal) => {
+      if (this.proc !== proc) return;
+      this.proc = null;
+      if (this.startupTimer) { clearTimeout(this.startupTimer); this.startupTimer = null; }
+      if (this.stopped) return;
+
+      // If a hardware encoder failed before producing a single video frame, retry once with CPU.
+      if (!this.receivedBytes && encoder !== "software" && !this.triedSoftwareFallback) {
+        this.triedSoftwareFallback = true;
+        console.warn(`[mosaic:${this.mosaicId}] Hardware encoder (${encoder}) failed before output (code=${code}); falling back to CPU (libx264).`);
+        this.spawnFfmpeg("software", offline);
+        return;
+      }
+
+      const detail = this.stderrTail.trim().split("\n").slice(-2).join(" | ");
+      this.lastError = detail || `FFmpeg exited (code ${code ?? signal ?? "unknown"})`;
+      console.error(`[mosaic:${this.mosaicId}] FFmpeg exited unexpectedly: ${this.lastError}`);
+      this.stop("FFmpeg exited");
+    });
+  }
+
+  private pushRingAndFanOut(raw: Buffer) {
+    // Keep TS packets aligned on 188-byte boundaries with 0x47 sync byte.
+    const combined = this.remainder.length > 0 ? Buffer.concat([this.remainder, raw]) : raw;
+    let offset = 0;
+    while (offset < combined.length && combined[offset] !== TS_SYNC_BYTE) {
+      offset++;
+    }
+    const usableLen = Math.floor((combined.length - offset) / TS_PACKET_SIZE) * TS_PACKET_SIZE;
+    if (usableLen <= 0) {
+      this.remainder = combined.subarray(offset);
+      return;
+    }
+    const aligned = combined.subarray(offset, offset + usableLen);
+    this.remainder = combined.subarray(offset + usableLen);
+
+    this.ringChunks.push(aligned);
+    this.ringBytes += aligned.length;
+    while (this.ringBytes > MAX_RING_BUFFER_BYTES && this.ringChunks.length > 1) {
+      const dropped = this.ringChunks.shift()!;
+      this.ringBytes -= dropped.length;
+    }
+
+    for (const res of [...this.viewers]) {
+      if (res.destroyed || res.writableEnded) {
+        this.detachViewer(res);
+        continue;
+      }
+      if (res.writableLength > MAX_CLIENT_BUFFER_BYTES) {
+        console.warn(`[mosaic:${this.mosaicId}] Dropping slow viewer (buffer > 4 MB).`);
+        this.detachViewer(res);
+        res.destroy();
+        continue;
+      }
+      res.write(aligned);
+    }
+  }
+
+  attachViewer(req: http.IncomingMessage, res: http.ServerResponse) {
+    if (this.stopped) {
+      if (!res.headersSent) res.writeHead(503, { "Content-Type": "text/plain" });
+      res.end("Mosaic stream stopped");
+      return;
+    }
+
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+    if (this.state === "draining") this.state = "running";
+
+    res.writeHead(200, {
+      "Content-Type": "video/mp2t",
+      "Cache-Control": "no-store, no-cache",
+      "Connection": "keep-alive",
+      "X-Mosaic-Encoder": this.encoder,
+    });
+
+    // Send buffered aligned packets so a second viewer locks onto video right away.
+    for (const chunk of this.ringChunks) {
+      if (!res.destroyed) res.write(chunk);
+    }
+
+    this.viewers.add(res);
+    const onDone = () => this.detachViewer(res);
+    req.once("close", onDone);
+    res.once("close", onDone);
+    res.once("error", onDone);
+  }
+
+  private detachViewer(res: http.ServerResponse) {
+    if (!this.viewers.delete(res)) return;
+    if (this.stopped || this.viewers.size > 0) return;
+
+    const graceMs = Math.max(3, Math.min(120, this.spec.idleTimeoutSeconds || 15)) * 1000;
+    this.state = "draining";
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => {
+      if (this.viewers.size === 0 && !this.stopped) {
+        console.log(`[mosaic:${this.mosaicId}] No viewers for ${graceMs / 1000}s — stopping FFmpeg.`);
+        this.stop("Idle timeout");
+      }
+    }, graceMs);
+  }
+
+  stop(reason = "Stopped") {
+    if (this.stopped) return;
+    this.stopped = true;
+    if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
+    if (this.startupTimer) { clearTimeout(this.startupTimer); this.startupTimer = null; }
+
+    for (const res of [...this.viewers]) {
+      try {
+        if (!res.headersSent) res.writeHead(503, { "Content-Type": "text/plain" });
+        res.end();
+      } catch { /* ignore */ }
+    }
+    this.viewers.clear();
+    this.ringChunks = [];
+    this.ringBytes = 0;
+
+    const proc = this.proc;
+    this.proc = null;
+    if (proc && !proc.killed) {
+      console.log(`[mosaic:${this.mosaicId}] Stopping FFmpeg (${reason}).`);
+      try { proc.kill("SIGTERM"); } catch { /* ignore */ }
+      setTimeout(() => {
+        try { if (proc.exitCode === null) proc.kill("SIGKILL"); } catch { /* ignore */ }
+      }, 3000).unref();
+    }
+
+    this.onClosed(this.mosaicId);
+  }
+}
+
+class MosaicStreamManager {
+  private readonly sessions = new Map<string, MosaicStreamSession>();
+
+  statusList(): ActiveStreamStatus[] {
+    return [...this.sessions.values()].map(s => s.status());
+  }
+
+  async attachOrStart(mosaicId: string, spec: StreamRequestSpec, req: http.IncomingMessage, res: http.ServerResponse) {
+    const existing = this.sessions.get(mosaicId);
+    if (existing) {
+      if (existing.spec.specHash === spec.specHash) {
+        existing.attachViewer(req, res);
+        return;
+      }
+      // Mosaic was edited since the last viewer connected — restart cleanly with the new layout.
+      existing.stop("Configuration updated");
+    }
+
+    const maxConcurrent = Math.max(1, Math.min(8, spec.maxConcurrentStreams || 1));
+    if (this.sessions.size >= maxConcurrent) {
+      res.writeHead(503, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        error: `Already running ${this.sessions.size} mosaic stream${this.sessions.size === 1 ? "" : "s"} (the limit is ${maxConcurrent}). Stop another mosaic or raise the limit in Settings.`,
+      }));
+      return;
+    }
+
+    const session = new MosaicStreamSession(mosaicId, spec, (id) => {
+      if (this.sessions.get(id) === session) this.sessions.delete(id);
+    });
+    this.sessions.set(mosaicId, session);
+    session.attachViewer(req, res);
+
+    try {
+      await session.start();
+    } catch (err) {
+      session.stop((err as Error).message || "Failed to start");
+    }
+  }
+
+  stop(mosaicId: string): boolean {
+    const session = this.sessions.get(mosaicId);
+    if (!session) return false;
+    session.stop("Stopped by user");
+    return true;
+  }
+
+  stopAll(reason = "Stop all") {
+    for (const session of [...this.sessions.values()]) {
+      session.stop(reason);
+    }
+  }
+}
+
+const manager = new MosaicStreamManager();
+
+// ── HTTP helpers ─────────────────────────────────────────────────────────────
+
+function sendJson(res: http.ServerResponse, status: number, body: unknown) {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(payload) });
+  res.end(payload);
+}
+
+function readJsonBody<T>(req: http.IncomingMessage, maxBytes = 1024 * 1024): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    req.on("data", (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error("Request body too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf-8")));
+      } catch {
+        reject(new Error("Invalid JSON body"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function authorized(req: http.IncomingMessage): boolean {
+  if (!SECRET) return true;
+  const provided = String(req.headers["x-mosaic-secret"] || "");
+  const a = Buffer.from(provided);
+  const b = Buffer.from(SECRET);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+// ── HTTP server ──────────────────────────────────────────────────────────────
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url || "/", "http://localhost");
+  const pathname = url.pathname;
+
+  // /health is always open so m3u4me can identify the companion (and notice if a secret is required).
+  if (req.method === "GET" && pathname === "/health") {
+    return sendJson(res, 200, {
+      ok: true,
+      service: "m3u4me-mosaic",
+      version: SERVICE_VERSION,
+      authRequired: Boolean(SECRET),
+    });
+  }
+
+  if (!authorized(req)) {
+    return sendJson(res, 401, { error: "Invalid or missing companion secret." });
+  }
+
+  if (req.method === "GET" && pathname === "/capabilities") {
+    const refresh = url.searchParams.get("refresh") === "1";
+    const caps = getCapabilities(refresh);
+    return sendJson(res, 200, {
+      ...caps,
+      service: "m3u4me-mosaic",
+      version: SERVICE_VERSION,
+      activeStreams: manager.statusList().length,
+    });
+  }
+
+  if (req.method === "GET" && pathname === "/status") {
+    return sendJson(res, 200, { streams: manager.statusList() });
+  }
+
+  if (req.method === "POST" && pathname === "/stop-all") {
+    manager.stopAll("Stopped from m3u4me");
+    return sendJson(res, 200, { ok: true });
+  }
+
+  const stopMatch = pathname.match(/^\/stop\/([^/]+)$/);
+  if (req.method === "POST" && stopMatch) {
+    const mosaicId = decodeURIComponent(stopMatch[1]);
+    return sendJson(res, 200, { ok: true, stopped: manager.stop(mosaicId) });
+  }
+
+  const streamMatch = pathname.match(/^\/stream\/([^/]+)$/);
+  if (req.method === "POST" && streamMatch) {
+    const mosaicId = decodeURIComponent(streamMatch[1]);
+    let spec: StreamRequestSpec;
+    try {
+      spec = await readJsonBody<StreamRequestSpec>(req);
+    } catch (err) {
+      return sendJson(res, 400, { error: (err as Error).message });
+    }
+    if (!spec || !Array.isArray(spec.tiles) || spec.tiles.length < 2) {
+      return sendJson(res, 400, { error: "A mosaic needs at least 2 channels." });
+    }
+    await manager.attachOrStart(mosaicId, spec, req, res);
+    return;
+  }
+
+  sendJson(res, 404, { error: "Not found" });
+});
+
+// ── Endpoint discovery file & collision-safe port binding ────────────────────
+
+let writtenEndpointFile: string | null = null;
+
+function resolveEndpointFilePath(): string | null {
+  if (DISABLE_ENDPOINT_FILE) return null;
+  if (ENDPOINT_FILE_OVERRIDE) return ENDPOINT_FILE_OVERRIDE;
+  // On local installs (PM2, install.sh, dev), m3u4me's data/ folder sits right in cwd.
+  // In Docker, m3u4me-mosaic has no data/ mount, so nothing is written.
+  const dataDir = path.join(process.cwd(), "data");
+  if (!fs.existsSync(dataDir)) return null;
+  return path.join(dataDir, "mosaic-endpoint.json");
+}
+
+function writeEndpointFile(port: number) {
+  const filePath = resolveEndpointFilePath();
+  if (!filePath) return;
+  const connectHost = BIND_HOST === "0.0.0.0" || BIND_HOST === "::" ? "127.0.0.1" : BIND_HOST;
+  const payload = {
+    url: `http://${connectHost}:${port}`,
+    port,
+    host: connectHost,
+    pid: process.pid,
+    startedAt: Date.now(),
+  };
+  try {
+    const tmp = `${filePath}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), { flush: true });
+    fs.renameSync(tmp, filePath);
+    writtenEndpointFile = filePath;
+  } catch (err) {
+    console.warn(`Could not write ${filePath}:`, (err as Error).message);
+  }
+}
+
+function removeEndpointFile() {
+  if (!writtenEndpointFile) return;
+  try {
+    // Only remove the file if it still belongs to this process (avoid deleting a restarted instance's file).
+    const existing = JSON.parse(fs.readFileSync(writtenEndpointFile, "utf-8"));
+    if (existing?.pid === process.pid) fs.rmSync(writtenEndpointFile, { force: true });
+  } catch { /* ignore */ }
+  writtenEndpointFile = null;
+}
+
+function tryListen(port: number): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const onError = (err: NodeJS.ErrnoException) => {
+      server.off("listening", onListening);
+      reject(err);
+    };
+    const onListening = () => {
+      server.off("error", onError);
+      const addr = server.address();
+      resolve(typeof addr === "object" && addr ? addr.port : port);
+    };
+    server.once("error", onError);
+    server.once("listening", onListening);
+    server.listen(port, BIND_HOST);
+  });
+}
+
+async function startCompanion() {
+  let boundPort: number;
+
+  if (EXPLICIT_PORT) {
+    const requested = Number(EXPLICIT_PORT);
+    if (!Number.isInteger(requested) || requested < 1 || requested > 65535) {
+      console.error(`Invalid MOSAIC_PORT "${EXPLICIT_PORT}". Use a port number between 1 and 65535.`);
+      process.exit(1);
+    }
+    try {
+      boundPort = await tryListen(requested);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EADDRINUSE") {
+        console.error(
+          `Port ${requested} is already in use by another app. ` +
+          `Pick a free port with MOSAIC_PORT (for example, MOSAIC_PORT=${requested + 1}) ` +
+          `or unset MOSAIC_PORT to let m3u4me-mosaic pick a free port automatically.`
+        );
+        process.exit(1);
+      }
+      throw err;
+    }
+  } else {
+    // Automatic port selection: try 8085..8099, then let the OS assign any free port (0).
+    let port: number | null = null;
+    for (let candidate = DEFAULT_PORT; candidate <= FALLBACK_PORT_END; candidate++) {
+      try {
+        port = await tryListen(candidate);
+        break;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EADDRINUSE") throw err;
+      }
+    }
+    if (port === null) {
+      port = await tryListen(0);
+    }
+    boundPort = port;
+  }
+
+  writeEndpointFile(boundPort);
+  const caps = getCapabilities();
+  const portNote = !EXPLICIT_PORT && boundPort !== DEFAULT_PORT ? ` (port ${DEFAULT_PORT} was already in use)` : "";
+  console.log(`m3u4me-mosaic v${SERVICE_VERSION} listening on http://${BIND_HOST}:${boundPort}${portNote}`);
+  console.log(
+    caps.ffmpegAvailable
+      ? `FFmpeg ${caps.ffmpegVersion} ready — encoder: ${caps.recommendedEncoder || "none"} (${caps.cpuCount} CPU cores)`
+      : `FFmpeg not found on PATH — install ffmpeg to enable mosaic streams.`
+  );
+}
+
+function shutdown(signal: string) {
+  console.log(`m3u4me-mosaic received ${signal} — shutting down.`);
+  manager.stopAll(`Process ${signal}`);
+  removeEndpointFile();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 4000).unref();
+}
+
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));
+
+startCompanion().catch((err) => {
+  console.error("Failed to start m3u4me-mosaic:", err);
+  process.exit(1);
+});
