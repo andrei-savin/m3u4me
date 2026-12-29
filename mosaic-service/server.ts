@@ -309,18 +309,18 @@ function buildFfmpegArgs(
   ];
   const bg = sanitizeHexColor(spec.backgroundColor);
   const lowCpu = Boolean(spec.lowCpuMode);
-  const skipLoopFilter = lowCpu || spec.tiles.length >= 4;
 
   if (encoder === "vaapi" && caps.vaapiDevice) {
     args.push("-vaapi_device", caps.vaapiDevice);
   }
 
   // Inputs:
-  // - thread_queue_size 128 prevents input queue blocking/freezes when combining 4-9 live streams
-  //   (FFmpeg's default is only 8 packets).
-  // - skip_loop_filter all + flags2 fast skip H.264/HEVC deblocking on small downscaled tiles.
-  // - lowCpuMode adds -skip_frame noref to skip non-reference B-frames before decoding (~30-50%
-  //   less decode CPU on broadcast DVB/IPTV feeds).
+  // - thread_queue_size 1024 (~200 KB per input) prevents the first inputs from overflowing
+  //   their queues and dropping keyframes while FFmpeg opens 4-9 live DVB streams sequentially.
+  // - Avoid -flags2 fast and -skip_loop_filter all: both corrupt H.264/MPEG-2 reference frames
+  //   on interlaced DVB streams and cause macroblock smearing ("datamoshing") until the next IDR.
+  // - lowCpuMode uses only spec-safe non-reference shortcuts (-skip_loop_filter nonref and
+  //   -skip_frame noref) which never corrupt reference frames.
   // - Decoding stays on CPU even when VAAPI is used for encoding: opening 4-9 simultaneous
   //   -hwaccel vaapi contexts on older Intel GPUs (Haswell i965) frequently deadlocks or runs
   //   out of GPU surfaces on interlaced DVB feeds, whereas CPU decode + single-context VAAPI
@@ -331,7 +331,7 @@ function buildFfmpegArgs(
       args.push("-f", "lavfi", "-i", `color=c=${bg}:s=${tile.w}x${tile.h}:r=${spec.fps}`);
       continue;
     }
-    args.push("-thread_queue_size", "128");
+    args.push("-thread_queue_size", "1024");
     if (/^https?:\/\//i.test(tile.url)) {
       args.push("-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5", "-rw_timeout", "10000000");
       if (tile.httpUserAgent) {
@@ -341,35 +341,34 @@ function buildFfmpegArgs(
         args.push("-headers", `Referer: ${sanitizeHeaderValue(tile.httpReferrer)}\r\n`);
       }
     }
-    if (skipLoopFilter) {
-      args.push("-flags2", "fast", "-skip_loop_filter", "all");
-    }
     if (lowCpu) {
-      args.push("-skip_frame", "noref");
+      args.push("-skip_loop_filter", "nonref", "-skip_frame", "noref");
     }
     args.push(
-      "-fflags", "+genpts+discardcorrupt",
-      "-analyzeduration", "1000000",
-      "-probesize", "1000000",
+      "-fflags", "+genpts",
+      "-analyzeduration", "1500000",
+      "-probesize", "1500000",
       "-threads", "1",
       "-i", tile.url
     );
   }
 
-  // Build video filtergraph: normalize fps, SAR, pixel format (on the small scaled tile, not the
-  // full 1080p canvas!) and PTS per input, then composite.
+  // Build video filtergraph: normalize fps, DAR-aware aspect scaling (so anamorphic PAL SD
+  // 16:9 streams like 720x576 SAR 64:45 fill 16:9 tiles instead of being squished to 4:3!),
+  // pixel format on the small scaled tile, and PTS per input, then composite.
   const filters: string[] = [];
   for (let i = 0; i < spec.tiles.length; i++) {
     const t = spec.tiles[i];
+    const aspect = `${t.w}/${t.h}`;
     if (offlineSlots.has(i)) {
       filters.push(`[${i}:v]setsar=1,format=yuv420p,setpts=PTS-STARTPTS[v${i}]`);
     } else if (t.fit === "cover") {
       filters.push(
-        `[${i}:v]fps=${spec.fps},scale=${t.w}:${t.h}:force_original_aspect_ratio=increase:flags=fast_bilinear,crop=${t.w}:${t.h},setsar=1,format=yuv420p,setpts=PTS-STARTPTS[v${i}]`
+        `[${i}:v]fps=${spec.fps},scale=w='if(lte(dar,${aspect}),${t.w},max(${t.w},trunc(${t.h}*dar/2)*2))':h='if(lte(dar,${aspect}),max(${t.h},trunc(${t.w}/dar/2)*2),${t.h})':flags=fast_bilinear,crop=${t.w}:${t.h},setsar=1,format=yuv420p,setpts=PTS-STARTPTS[v${i}]`
       );
     } else {
       filters.push(
-        `[${i}:v]fps=${spec.fps},scale=${t.w}:${t.h}:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=${t.w}:${t.h}:(ow-iw)/2:(oh-ih)/2:color=${bg},setsar=1,format=yuv420p,setpts=PTS-STARTPTS[v${i}]`
+        `[${i}:v]fps=${spec.fps},scale=w='if(gte(dar,${aspect}),${t.w},min(${t.w},max(2,trunc(${t.h}*dar/2)*2)))':h='if(gte(dar,${aspect}),min(${t.h},max(2,trunc(${t.w}/dar/2)*2)),${t.h})':flags=fast_bilinear,pad=${t.w}:${t.h}:(ow-iw)/2:(oh-ih)/2:color=${bg},setsar=1,format=yuv420p,setpts=PTS-STARTPTS[v${i}]`
       );
     }
   }

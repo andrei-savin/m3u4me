@@ -147,8 +147,8 @@ const VALID_HW_ACCEL = new Set<MosaicHwAccel>(["auto", "none", "vaapi", "nvenc",
 
 export const RESOLUTION_PROFILES: Record<MosaicResolution, { width: number; height: number; bitrateKbps: number }> = {
   "540p": { width: 960, height: 540, bitrateKbps: 1500 },
-  "720p": { width: 1280, height: 720, bitrateKbps: 2500 },
-  "1080p": { width: 1920, height: 1080, bitrateKbps: 4500 },
+  "720p": { width: 1280, height: 720, bitrateKbps: 3000 },
+  "1080p": { width: 1920, height: 1080, bitrateKbps: 6000 },
 };
 
 export function normalizeMosaicSettings(raw: unknown, fallback: MosaicPluginSettings = DEFAULT_MOSAIC_SETTINGS): MosaicPluginSettings {
