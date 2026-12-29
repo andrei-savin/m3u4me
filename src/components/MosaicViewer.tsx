@@ -39,10 +39,13 @@ function AddMosaicToPlaylistModal({
   onClose: (added?: boolean) => void;
 }) {
   const [selectedPlaylist, setSelectedPlaylist] = useState(playlists[0]?.id ?? '');
-  const [category, setCategory] = useState(mosaic.category || 'Mosaics');
+  // Matches regular Sources' AddToPlaylistModal: pick an existing category in the playlist,
+  // or keep the mosaic's own default category (which auto-creates the category if needed).
+  const [categoryOverride, setCategoryOverride] = useState('');
   const [adding, setAdding] = useState(false);
 
   const playlist = playlists.find(p => p.id === selectedPlaylist);
+  const defaultCategory = mosaic.category || 'Mosaics';
 
   const handleAdd = async () => {
     if (!selectedPlaylist) return;
@@ -54,7 +57,7 @@ function AddMosaicToPlaylistModal({
         url: `/mosaic/${mosaic.shortId}.ts`,
         logo: mosaic.logo,
         tvgId: null,
-        category: category.trim() || 'Mosaics',
+        category: categoryOverride.trim() || defaultCategory,
       }]);
       triggerRefresh();
       triggerMosaicRefresh();
@@ -83,7 +86,7 @@ function AddMosaicToPlaylistModal({
           <label className="field-label">Playlist</label>
           <select
             value={selectedPlaylist}
-            onChange={e => setSelectedPlaylist(e.target.value)}
+            onChange={e => { setSelectedPlaylist(e.target.value); setCategoryOverride(''); }}
             className="field bg-dialog max-md:text-base"
           >
             {playlists.map(pl => <option key={pl.id} value={pl.id}>{pl.name}</option>)}
@@ -91,18 +94,19 @@ function AddMosaicToPlaylistModal({
           </select>
         </div>
         <div>
-          <label className="field-label">Category</label>
-          <input
-            type="text"
-            value={category}
-            onChange={e => setCategory(e.target.value)}
-            list="mosaic-playlist-categories"
-            placeholder="Mosaics"
-            className="field max-md:text-base"
-          />
-          <datalist id="mosaic-playlist-categories">
-            {(playlist?.categories || []).map(cat => <option key={cat} value={cat} />)}
-          </datalist>
+          <label className="field-label">
+            Category override <span className="font-normal">(optional)</span>
+          </label>
+          <select
+            value={categoryOverride}
+            onChange={e => setCategoryOverride(e.target.value)}
+            className="field bg-dialog max-md:text-base"
+          >
+            <option value="">Keep mosaic category ({defaultCategory})</option>
+            {playlist?.categories?.map(cat => (
+              <option key={cat} value={cat}>{cat}</option>
+            ))}
+          </select>
         </div>
       </div>
       <div className="flex justify-end gap-2 px-6 py-5">

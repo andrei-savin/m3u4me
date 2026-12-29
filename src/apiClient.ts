@@ -125,6 +125,13 @@ export interface AppSettings {
 // ── Stream Mosaics integration types (mirrors mosaic.ts) ──
 export const MOSAICS_SOURCE_ID = '__mosaics__';
 
+/** Returns the mosaic's numeric shortId when a channel's stream link points to a local
+ * Stream Mosaics stream ("/mosaic/1.ts" or "http://.../mosaic/1.ts"), or null otherwise. */
+export function parseMosaicShortId(url?: string | null): number | null {
+  const m = (url || '').trim().match(/^(?:https?:\/\/[^/]+)?\/mosaic\/(\d+)\.ts$/i);
+  return m ? parseInt(m[1], 10) : null;
+}
+
 export type MosaicLayoutId =
   | '2x1'
   | '1x2'

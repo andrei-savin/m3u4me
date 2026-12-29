@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { usePlaylists, useChannels, useChannelPoolSources, Channel, SyncFieldToggles, api, triggerRefresh, applySavedChannel, triggerChannelPoolRefresh } from '../apiClient';
+import { useNavigate } from 'react-router-dom';
+import { usePlaylists, useChannels, useChannelPoolSources, Channel, SyncFieldToggles, MOSAICS_SOURCE_ID, parseMosaicShortId, api, triggerRefresh, applySavedChannel, triggerChannelPoolRefresh } from '../apiClient';
 import { useStore, notifyError, notifyInfo } from '../store';
 
 import Checkbox from './Checkbox';
@@ -61,7 +62,7 @@ function SortableChannelItem({
   channel, isSelected, toggleSelection,
   onUpdate, onDelete, onToggleHide,
   activeEditId, setActiveEditId, colWidths, isHighlighted, onRightClick, healthSt, tvgIdLabel, isSaving,
-  onOpenSync, onEditHeaders, onOpenMenu,
+  onOpenSync, onEditHeaders, onOpenMenu, onOpenMosaic,
 }: {
   key?: string | number;
   channel: Channel;
@@ -84,9 +85,11 @@ function SortableChannelItem({
   onEditHeaders: (channelId: string) => void;
   // The row's ⋮: opens the same menu as a right-click, below the button.
   onOpenMenu: (channelId: string, anchor: DOMRect) => void;
+  onOpenMosaic: () => void;
 }) {
   const { logoBgColor, hideUrls, is24Hour } = useStore();
   const hasPendingSync = !!channel.link && Object.keys(channel.link.pending).length > 0;
+  const isMosaic = parseMosaicShortId(channel.url) !== null;
   // stopPropagation on mousedown keeps the popover's "click outside closes it" listener from
   // firing for its own trigger, so clicking the trigger again toggles it closed.
   const syncTriggerProps = {
@@ -214,6 +217,18 @@ function SortableChannelItem({
           ? <input autoFocus value={editValue} onChange={e => setEditValue(e.target.value)} onBlur={saveEdit} onKeyDown={handleKey} className={inlineInputCls} onClick={e => e.stopPropagation()} placeholder="Channel name" />
           : <div className="flex items-center gap-1.5 min-w-0">
               <p onClick={() => startEdit('name', channel.name)} className="min-w-0 text-label-lg text-on-surface truncate cursor-text hover:underline decoration-dashed underline-offset-2" title="Click to edit">{channel.name || 'Unnamed'}</p>
+              {isMosaic && (
+                <button
+                  onClick={onOpenMosaic}
+                  className={`md-btn shrink-0 inline-flex items-center gap-1 h-[22px] px-2 rounded-lg text-label-sm ${
+                    isSelected ? 'tag tag-on-selected' : 'bg-secondary-container text-on-secondary-container'
+                  }`}
+                  title="Linked to the Stream Mosaics plugin. Click to open Sources → Mosaics."
+                >
+                  <Icon name="grid_view" className="text-[14px]" />
+                  Mosaic
+                </button>
+              )}
               {(channel.httpReferrer || channel.httpUserAgent) && (
                 <button
                   onClick={() => onEditHeaders(channel.id)}
@@ -390,6 +405,7 @@ function PhoneChannelRow({
   const longPress = useLongPress(() => { if (!reorderMode) onToggleSelect(channel.id); });
   const hasPendingSync = !!channel.link && Object.keys(channel.link.pending).length > 0;
   const hasHeaders = !!(channel.httpReferrer || channel.httpUserAgent);
+  const isMosaic = parseMosaicShortId(channel.url) !== null;
 
   const handleTap = () => {
     if (reorderMode) return;
@@ -437,6 +453,12 @@ function PhoneChannelRow({
 
       {/* Small status icons: what the desktop row shows as chips and buttons. */}
       <div className="shrink-0 flex items-center gap-2.5 pr-3.5 text-on-surface-variant">
+        {isMosaic && (
+          <span className={`inline-flex items-center gap-1 h-5 px-1.5 rounded-md text-[11px] font-medium ${isSelected ? 'tag tag-on-selected' : 'bg-secondary-container text-on-secondary-container'}`}>
+            <Icon name="grid_view" className="text-[13px]" />
+            Mosaic
+          </span>
+        )}
         {healthSt && <HealthDot status={healthSt.status} />}
         {hasHeaders && <Icon name="tune" className="text-[20px]" aria-label="Has stream headers" />}
         {channel.isHidden && <Icon name="visibility_off" className="text-[20px]" aria-label="Hidden" />}
@@ -470,6 +492,7 @@ function PhoneChannelRow({
  * On phones there's no toolbar of its own; every playlist action lives in that one menu.
  */
 export default function PlaylistEditor({ playlistId, phoneMenuSlot }: { playlistId: string; phoneMenuSlot?: HTMLElement | null }) {
+  const navigate = useNavigate();
   const { playlists } = usePlaylists();
   const playlist = playlists.find(p => p.id === playlistId);
   const { channels, loading, error: channelsError, refetch: refetchChannels } = useChannels(playlistId);
@@ -549,7 +572,11 @@ export default function PlaylistEditor({ playlistId, phoneMenuSlot }: { playlist
     api.resolveTvgIds(unique).then(setTvgIdLabels).catch(e => { console.error(e); notifyError(e, 'Failed to resolve EPG channel names.'); });
   }, [channels]);
 
-  const { activeCategory, setActiveCategory, nameColumnWidth, setNameColumnWidth, setUndoEntry, scrollTarget, setScrollTarget, syncLogOpenFor, setSyncLogOpenFor, hideUrls, setHideUrls } = useStore();
+  const { activeCategory, setActiveCategory, setActiveChannelPoolSourceId, nameColumnWidth, setNameColumnWidth, setUndoEntry, scrollTarget, setScrollTarget, syncLogOpenFor, setSyncLogOpenFor, hideUrls, setHideUrls } = useStore();
+  const openMosaicsSource = () => {
+    setActiveChannelPoolSourceId(MOSAICS_SOURCE_ID);
+    navigate('/sources');
+  };
 
   // Sync panels belong to one playlist, so switching playlists closes them. This runs before the
   // effect below, so a sync log requested for the playlist being opened still opens.
@@ -1426,6 +1453,7 @@ export default function PlaylistEditor({ playlistId, phoneMenuSlot }: { playlist
                     isSaving={savingIds.has(channel.id)}
                     onOpenSync={openSync}
                     onEditHeaders={setHeadersChannelId}
+                    onOpenMosaic={openMosaicsSource}
                     onOpenMenu={(id, rect) => setContextMenu(current =>
                       current?.channelId === id ? null : { channelId: id, x: rect.right - 220, y: rect.bottom + 4 })}
                   />

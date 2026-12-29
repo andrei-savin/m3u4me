@@ -1,6 +1,7 @@
 import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import Switch from './Switch';
-import { Channel, SyncFieldToggles as Toggles } from '../apiClient';
+import { Channel, MOSAICS_SOURCE_ID, parseMosaicShortId, SyncFieldToggles as Toggles } from '../apiClient';
 import { useStore } from '../store';
 import BottomSheet from './BottomSheet';
 import ChannelLogo from './ChannelLogo';
@@ -72,7 +73,9 @@ export default function ChannelEditSheet({
   onInsert?: (position: 'above' | 'below') => void;
   onDelete?: () => void;
 }) {
-  const { logoBgColor } = useStore();
+  const navigate = useNavigate();
+  const { logoBgColor, setActiveChannelPoolSourceId } = useStore();
+  const isMosaic = !isNew && parseMosaicShortId(channel.url) !== null;
   const [text, setText] = useState<Partial<Record<TextField, string>>>({});
   const [isHiddenDraft, setIsHiddenDraft] = useState<boolean | null>(null);
   const [syncFieldsDraft, setSyncFieldsDraft] = useState<Toggles | null>(null);
@@ -151,6 +154,28 @@ export default function ChannelEditSheet({
       }
     >
       <div className="px-6 py-4 space-y-5">
+        {isMosaic && (
+          <div className="flex items-start gap-3 rounded-xl bg-secondary-container text-on-secondary-container p-3.5">
+            <Icon name="grid_view" className="text-[22px] shrink-0 mt-0.5" />
+            <div className="min-w-0 flex-1">
+              <p className="text-label-lg">Stream mosaic</p>
+              <p className="text-body-sm opacity-90 mt-0.5">
+                Powered by the Stream Mosaics plugin. Edit its layout or channels in Sources → Mosaics.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  setActiveChannelPoolSourceId(MOSAICS_SOURCE_ID);
+                  navigate('/sources');
+                }}
+                className="md-btn btn btn-text text-on-secondary-container -ml-3 mt-1 h-9"
+              >
+                Open Mosaics
+              </button>
+            </div>
+          </div>
+        )}
         <div>
           <label className={labelCls} htmlFor="sheet-name">Name</label>
           <input id="sheet-name" value={valueOf('name')} onChange={e => setField('name', e.target.value)} className={inputCls} placeholder="Channel name" autoFocus={isNew} />

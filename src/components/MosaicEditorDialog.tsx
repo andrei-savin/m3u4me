@@ -106,6 +106,8 @@ export default function MosaicEditorDialog({ open, editing, sources, onClose, on
   const [fpsOverride, setFpsOverride] = useState<string>(editing?.fpsOverride ? String(editing.fpsOverride) : '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [nameInvalid, setNameInvalid] = useState(false);
+  const nameInputRef = useRef<HTMLInputElement>(null);
 
   // Channel picker state (for assigning a source channel to the selected tile)
   const [pickerSourceId, setPickerSourceId] = useState<string>(sources[0]?.id || '');
@@ -134,6 +136,7 @@ export default function MosaicEditorDialog({ open, editing, sources, onClose, on
     setResolutionOverride(editing?.resolutionOverride || '');
     setFpsOverride(editing?.fpsOverride ? String(editing.fpsOverride) : '');
     setError('');
+    setNameInvalid(false);
     setPickerSourceId(prev => (prev && sources.some(s => s.id === prev) ? prev : sources[0]?.id || ''));
     setPickerSearch('');
     setPickerCategory('');
@@ -355,12 +358,16 @@ export default function MosaicEditorDialog({ open, editing, sources, onClose, on
   const handleSave = async () => {
     const trimmedName = name.trim();
     if (!trimmedName) {
-      setError('Give your mosaic a name.');
+      setNameInvalid(true);
+      setError('Give your mosaic a name first.');
+      nameInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      nameInputRef.current?.focus();
       return;
     }
     if (missingTileIndex !== -1) {
       setSelectedIdx(missingTileIndex);
       setError(`Pick a channel for tile ${missingTileIndex + 1} (or choose a layout with fewer tiles).`);
+      canvasRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
     }
     setSaving(true);
@@ -410,15 +417,22 @@ export default function MosaicEditorDialog({ open, editing, sources, onClose, on
       {/* ── Name & category row ───────────────────────────────────────── */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div className="sm:col-span-2">
-          <label className="field-label">Mosaic name</label>
+          <label className="field-label">
+            Mosaic name <span className="text-error">*</span>
+          </label>
           <input
+            ref={nameInputRef}
             type="text"
             value={name}
-            onChange={e => { setName(e.target.value); setError(''); }}
+            onChange={e => { setName(e.target.value); setNameInvalid(false); setError(''); }}
             placeholder="e.g. Sunday Football 4-up"
-            className="field h-11 max-md:text-base"
+            aria-invalid={nameInvalid}
+            className={`field h-11 max-md:text-base ${nameInvalid ? 'border-error focus:border-error' : ''}`}
             autoFocus={!isPhone}
           />
+          {nameInvalid && (
+            <p className="mt-1 text-body-sm text-error">Give your mosaic a name.</p>
+          )}
         </div>
         <div>
           <label className="field-label">Default category</label>
@@ -874,24 +888,29 @@ export default function MosaicEditorDialog({ open, editing, sources, onClose, on
         </div>
       </details>
 
-      {error && (
-        <p className="text-body-sm text-error flex items-center gap-1.5">
-          <Icon name="warning" className="text-[20px] shrink-0" />
-          {error}
-        </p>
-      )}
     </div>
   );
 
+  // Keep validation errors right in the sticky footer so they are never hidden below the fold.
   const footer = (
-    <div className="flex justify-end gap-2">
-      <button type="button" onClick={onClose} disabled={saving} className="md-btn btn btn-text">
-        Cancel
-      </button>
-      <button type="button" onClick={handleSave} disabled={saving} className="md-btn btn btn-filled">
-        {saving && <LoadingIndicator size={20} className="text-current" />}
-        {editing ? 'Save mosaic' : 'Create mosaic'}
-      </button>
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="min-w-0 flex-1">
+        {error && (
+          <p role="alert" className="text-body-sm text-error flex items-center gap-1.5">
+            <Icon name="warning" className="text-[18px] shrink-0" />
+            <span>{error}</span>
+          </p>
+        )}
+      </div>
+      <div className="flex items-center gap-2 shrink-0">
+        <button type="button" onClick={onClose} disabled={saving} className="md-btn btn btn-text">
+          Cancel
+        </button>
+        <button type="button" onClick={handleSave} disabled={saving} className="md-btn btn btn-filled">
+          {saving && <LoadingIndicator size={20} className="text-current" />}
+          {editing ? 'Save mosaic' : 'Create mosaic'}
+        </button>
+      </div>
     </div>
   );
 
