@@ -18,7 +18,7 @@ import crypto from "node:crypto";
 const DEFAULT_PORT = 8085;
 const FALLBACK_PORT_END = 8099;
 const STARTUP_TIMEOUT_MS = 20_000;
-const MAX_TOTAL_STARTUP_MS = 45_000;
+const MAX_TOTAL_STARTUP_MS = 65_000;
 const PROBE_TIMEOUT_MS = 3_000;
 const MAX_RING_BUFFER_BYTES = 1_500_000; // ~1.5 MB (~3-5 s of 720p TS) for fast late-joiner lock
 const MAX_CLIENT_BUFFER_BYTES = 4 * 1024 * 1024; // drop stalled clients before RAM grows
@@ -321,9 +321,10 @@ function buildFfmpegArgs(
   // - skip_loop_filter all + flags2 fast skip H.264/HEVC deblocking on small downscaled tiles.
   // - lowCpuMode adds -skip_frame noref to skip non-reference B-frames before decoding (~30-50%
   //   less decode CPU on broadcast DVB/IPTV feeds).
-  // - When VAAPI is active, -hwaccel vaapi offloads H.264/MPEG-2 decoding to the Intel/AMD GPU
-  //   while automatically falling back to CPU decode per stream for unsupported codecs (e.g. HEVC
-  //   on older Haswell CPUs).
+  // - Decoding stays on CPU even when VAAPI is used for encoding: opening 4-9 simultaneous
+  //   -hwaccel vaapi contexts on older Intel GPUs (Haswell i965) frequently deadlocks or runs
+  //   out of GPU surfaces on interlaced DVB feeds, whereas CPU decode + single-context VAAPI
+  //   encode stays reliable while still offloading the heavy H.264 encode.
   for (let i = 0; i < spec.tiles.length; i++) {
     const tile = spec.tiles[i];
     if (offlineSlots.has(i)) {
@@ -339,9 +340,6 @@ function buildFfmpegArgs(
       if (tile.httpReferrer) {
         args.push("-headers", `Referer: ${sanitizeHeaderValue(tile.httpReferrer)}\r\n`);
       }
-    }
-    if (encoder === "vaapi" && caps.vaapiDevice) {
-      args.push("-hwaccel", "vaapi", "-hwaccel_device", caps.vaapiDevice);
     }
     if (skipLoopFilter) {
       args.push("-flags2", "fast", "-skip_loop_filter", "all");
@@ -575,14 +573,31 @@ class MosaicStreamSession {
       try { os.setPriority(proc.pid, 10); } catch { /* ignore if OS disallows renice */ }
     }
 
+    // FFmpeg opens live inputs sequentially (~1-3 s each on DVB/Tvheadend muxes), so scale
+    // the startup timeout with the number of live tiles instead of cutting off 8-9 tile grids.
+    const liveCount = Math.max(1, this.spec.tiles.length - offline.size);
+    const startupTimeoutMs = Math.max(STARTUP_TIMEOUT_MS, 12_000 + liveCount * 3_000);
     if (this.startupTimer) clearTimeout(this.startupTimer);
     this.startupTimer = setTimeout(() => {
       if (!this.receivedBytes && !this.stopped) {
-        this.lastError = "Timed out waiting for video from the source streams.";
-        console.error(`[mosaic:${this.mosaicId}] Startup timeout — stopping FFmpeg.`);
+        const detail = this.stderrTail.trim().split("\n").slice(-4).join(" | ");
+        console.error(
+          `[mosaic:${this.mosaicId}] Startup timeout after ${Math.round(startupTimeoutMs / 1000)}s (${encoder}).` +
+          (detail ? ` Last FFmpeg output: ${detail}` : "")
+        );
+        // If a hardware encoder hung before producing any frames, kill it and try CPU once.
+        if (encoder !== "software" && !this.triedSoftwareFallback) {
+          this.triedSoftwareFallback = true;
+          console.warn(`[mosaic:${this.mosaicId}] Hardware encoder (${encoder}) timed out — retrying with CPU (libx264).`);
+          if (this.proc === proc) this.proc = null;
+          try { proc.kill("SIGKILL"); } catch { /* ignore */ }
+          this.spawnFfmpeg("software", offline);
+          return;
+        }
+        this.lastError = detail || "Timed out waiting for video from the source streams.";
         this.stop("Startup timeout");
       }
-    }, STARTUP_TIMEOUT_MS);
+    }, startupTimeoutMs);
 
     proc.stderr?.on("data", (chunk: Buffer) => {
       this.stderrTail = (this.stderrTail + chunk.toString("utf-8")).slice(-2000);
